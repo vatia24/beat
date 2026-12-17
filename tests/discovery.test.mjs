@@ -35,3 +35,11 @@ test('exact cross-catalog match, no preview URLs or duration mismatches, recheck
   enabled=false
   assert.equal((await lib.resolve('au:G0wyE')).playable,false)
 })
+
+test('offline rock index keeps studio recordings discoverable and does not invent a stream',async()=>{
+  const lib=musicLibrary(new Map(),async()=>{throw Error('offline')},'')
+  const {results}=await lib.search('Pink Floyd – Time')
+  assert.equal(results[0].isrc,'GBN9Y1100079')
+  assert.equal(results[0].playable,false)
+  assert.equal(results[0].url,undefined)
+})

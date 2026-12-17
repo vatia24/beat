@@ -1,6 +1,20 @@
+import { readFileSync } from 'node:fs'
 import { discovery, discover, edition, audiusTrack } from './discovery.mjs'
 import { artists, artistSearch, commons } from './collections.mjs'
 import { audioUrl } from './https-audio.mjs'
+
+const rock=JSON.parse(readFileSync(new URL('./rock.json',import.meta.url),'utf8')).map(
+  ([id,artist,title,album,seconds,isrc])=>({id:'dz:'+id,artist,title,album,seconds,isrc,
+    link:'https://www.deezer.com/track/'+id,source:'Deezer · ინდექსი'}))
+function indexed(q,page){
+  const words=q.match(/[\p{L}\p{N}]+/gu)||[]
+  if(!words.length) return []
+  const hits=rock.filter(t=>{
+    const text=[t.artist,t.title,t.album,t.isrc].join(' ').toLowerCase()
+    return words.every(word=>text.includes(word))
+  })
+  return hits.slice((page-1)*50,page*50).map(t=>({...t}))
+}
 
 const ov = 'https://api.openverse.org/v1/audio/'
 const au = 'https://api.audius.co/v1/tracks'
@@ -174,6 +188,8 @@ export function musicLibrary(catalog, fetcher = fetch, key = process.env.JAMENDO
       const tracks = [...selected.rows,...localMatches.slice((page-1)*30,page*30)]
       const failed = []
       responses.forEach((r,i)=>r.status==='fulfilled' ? tracks.push(...r.value) : failed.push(providers[names[i]]))
+      if(failed.includes('Deezer') || !tracks.some(t=>t.id.startsWith('dz:')))
+        tracks.push(...indexed(term,page))
       // Rank direct playback above album candidates, then links. Exact matches
       // win within each tier, regardless of which upstream returned first.
       function score(t) {

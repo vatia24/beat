@@ -416,7 +416,16 @@ function Room({ id }: { id: string }) {
   }, [serverNow]);
   const isHost = role === "host";
   const sourceTab = source ?? (room?.file?.music ? "music" : room?.file?.direct ? "https" : room?.file?.stream ? "stream" : room?.videoId ? "youtube" : room?.file ? "file" : "music");
-  const AudioPlayer = room?.file?.stream ? StreamPlayer : FilePlayer;
+  const boundary = useRef<{id:string; until:number} | null>(null)
+  const headId = session.queue[0]?.id
+  useEffect(()=>{
+    if (!isHost || !connected || !headId?.startsWith('ov:')) return
+    let active = true
+    void openRecord(headId).then(record=>{
+      if (record && active) session.sendNextRecord(headId,record)
+    }).catch(()=>{})
+    return ()=>{active=false}
+  },[headId,isHost,connected,session.sendNextRecord])
   const waiting = room?.playing && now !== null && now < room.anchorServerMs;
   const active = connected && session.clockReady && !commandPending;
   const [unlocked,setUnlocked] = useState(false)
@@ -474,7 +483,7 @@ function Room({ id }: { id: string }) {
   }, [room?.file?.id]);
   useEffect(() => {
     if (!isHost || !active || !room?.file || !room.playing || !matched || d.state !== "ENDED") return;
-    if (endSentFor.current === room.version) return;
+    if (room.upcoming || endSentFor.current === room.version) return;
     endSentFor.current = room.version;
     if (session.queue.length) void playMusic(session.queue[0])
     else sendCommand("end", undefined, { version: room.version });
@@ -578,8 +587,13 @@ function Room({ id }: { id: string }) {
                 სტრიმის დასრულება ყველასთვის
               </button>
             )}
-            {room?.file ? (
-              <AudioPlayer key={room.file.id} room={room} connected={connected} clockReady={session.clockReady}
+            {room?.file?.stream ? [room,room.upcoming].map((track,index)=>track?.file && (
+              <StreamPlayer key={track.file.id} room={track} connected={connected} boundary={boundary}
+                previousId={index===1 ? room.file?.id : undefined}
+                serverNow={serverNow} onTelemetry={onTelemetry} onReadyChange={onReadyChange}
+                onPlaybackSample={onPlaybackSample} />
+            )) : room?.file ? (
+              <FilePlayer key={room.file.id} room={room} connected={connected} clockReady={session.clockReady}
                 serverNow={serverNow} onTelemetry={onTelemetry} onReadyChange={onReadyChange}
                 onPlaybackSample={onPlaybackSample} />
             ) : room && !room.videoId ? (

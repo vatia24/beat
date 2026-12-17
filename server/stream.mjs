@@ -16,7 +16,7 @@ function decode(log) {
   return decoder
 }
 
-export function httpsPcm(url) {
+export function httpsPcm(url, localInput) {
   const log = streamLog()
   const state = log.metrics.processes.https = { startedMs: log.event('https_start') }
   const abort = new AbortController()
@@ -29,7 +29,7 @@ export function httpsPcm(url) {
     decoder.once('error', () => { stop(); resolve(false) })
     decoder.once('close', code => { if (code !== 0) stop(); resolve(code === 0) })
   })
-  const input = pipeline(audioBytes(url, abort.signal, log), decoder.stdin, { signal: abort.signal })
+  const input = pipeline(localInput ?? audioBytes(url, abort.signal, log), decoder.stdin, { signal: abort.signal })
     .then(() => true, err => {
       if (!abort.signal.aborted && err.code !== 'EPIPE') {
         state.error = /^(http_\d{3}|invalid_host|invalid_redirect|not_audio|too_large|redirect_limit|timeout)$/.test(err.message)
@@ -154,6 +154,7 @@ export function startStream(worker, position) {
   void produce()
   return {
     get failed() { return failed },
+    get duration() { return endFrame === null ? null : endFrame / 48000 },
     release() {
       released = true
       clearInterval(watchdog)

@@ -8,6 +8,8 @@ import { DriftController, OutputClock, startPoint } from './file-clock'
 import { decodeSegment } from './opus'
 
 interface Props {
+  previousId?: string
+  boundary: {current:{id:string;until:number}|null}
   onPlaybackSample: (sample: PlaybackSamplePayload) => void
   room: RoomSnapshot
   serverNow: () => number | null
@@ -76,6 +78,7 @@ export default function StreamPlayer(props: Props) {
     let estimatedOutputAt: number | null = null
 
     function stop() {
+      if (latest.current.boundary.current?.id===id) latest.current.boundary.current=null
       for (const clip of clips) {
         clip.node.stop()
         clip.node.disconnect()
@@ -163,6 +166,7 @@ export default function StreamPlayer(props: Props) {
       const { room, connected, serverNow, onTelemetry, onReadyChange } = latest.current
       const now = performance.now()
       const server = connected ? serverNow() : null
+      if (!context && audioUnlocked()) enable()
       const enabled = context?.state === 'running'
       if (version !== room.version) {
         stop()
@@ -203,12 +207,18 @@ export default function StreamPlayer(props: Props) {
       }
       const enough = seconds >= (recovery === null ? 5 : 2) || (end >= duration && seconds > 0)
       const canPlay = enabled && !document.hidden && !failed && server !== null && (enough || !!clips.length)
-      if (ready !== canPlay) {
+      if (!latest.current.previousId && ready !== canPlay) {
         ready = canPlay
         onReadyChange(id, ready)
       }
       function report(state: string, value: number | null = null) {
         if (lastState === state && now - lastReport < 240) return
+        if (latest.current.previousId) {
+          lastState = state
+          lastReport = now
+          setView({ state, seconds, enabled, goal })
+          return
+        }
         if (state !== lastState || now - lastShared >= 1000) {
           lastShared = now
           latest.current.onPlaybackSample({
@@ -241,7 +251,14 @@ export default function StreamPlayer(props: Props) {
       if (!clips.length) {
         if (server === null) return report('WAITING')
         if (!enough) return report(recovery !== null || now - lastResponse > 10000 ? 'RETRYING' : 'BUFFERING')
-        const start = recovery === null
+        const {previousId,boundary} = latest.current
+        const tail = boundary.current
+        // Use the final rate-adjusted node end on this exact output timeline.
+        // If the old stream stalled, fall back to the shared session anchor.
+        const joinAt = previousId && tail?.id === previousId && tail.until > context.currentTime &&
+          Math.abs(tail.until-output-(room.anchorServerMs-server)/1000)<0.12 ? tail.until : null
+        if (previousId && !joinAt && room.anchorServerMs-server>300) return report('READY')
+        const start = joinAt ? {when:joinAt,offset:0} : recovery === null
           ? startPoint(room.anchorServerMs, room.anchorMediaSec, server, output, context.currentTime)
           : startPoint(room.anchorServerMs + (recovery - room.anchorMediaSec) * 1000, recovery, server, output, context.currentTime)
         if (recovery !== null) {
@@ -277,6 +294,7 @@ export default function StreamPlayer(props: Props) {
         clips.push({ node, when, until, offset, rate })
         when = until
         offset = ++nextIndex / 2
+        if (offset >= duration) latest.current.boundary.current = {id,until}
       }
       if (position === null) return report('SCHEDULED')
       report('PLAYING', position)
@@ -299,10 +317,10 @@ export default function StreamPlayer(props: Props) {
     function enable() {
       if (!context) {
         context = roomAudio()
-        context.onstatechange = () => {
+        context.addEventListener('statechange', () => {
           if (context?.state !== 'running') { stop(); clock = new OutputClock() }
           tick()
-        }
+        },{signal:abort.signal})
       }
       void context.resume().then(tick, tick)
     }
@@ -318,11 +336,15 @@ export default function StreamPlayer(props: Props) {
       document.removeEventListener('visibilitychange', tick)
       stop()
       if (ready) latest.current.onReadyChange(id, false)
-      if (context) { context.onstatechange = null }
+
     }
   }, [url, id])
   useEffect(() => { actions.current?.tick() }, [props.room.version, props.connected])
 
+  if (props.previousId) return <div className="status-note next-buffer" role="status">
+    შემდეგი · {props.room.file?.name} · {view.state==='ERROR' ? 'ვერ ჩაიტვირთა' :
+      ['READY','SCHEDULED','PLAYING'].includes(view.state) ? 'მზადაა' : 'იტვირთება'} ({view.seconds.toFixed(1)} წმ)
+  </div>
   return <section className="panel player-panel">
     <h2 className="panel-title">{props.room.file?.direct ? 'HTTPS' : 'YouTube'} · აუდიოსტრიმი</h2>
     <p className="status-note">Opus · ბუფერშია {view.seconds.toFixed(1)} წმ · {props.room.playing ? 'სამიზნე ' + view.goal + ' წმ' : 'სტარტისთვის საჭიროა 5 წმ'}</p>

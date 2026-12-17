@@ -356,8 +356,12 @@ export function useRoom(roomId: string, hostToken: string | null) {
       ws.send(JSON.stringify({type:'queue',op,tracks}))
     }
   }
+  const sendNextRecord = useCallback((id:string, record:object)=>{
+    if (canControl.current && socket.current?.readyState === WebSocket.OPEN)
+      socket.current.send(JSON.stringify({type:'nextRecord',id,record}))
+  },[])
   return {
-    queue, editQueue,
+    sendNextRecord, queue, editQueue,
     room,
     role,
     connected,

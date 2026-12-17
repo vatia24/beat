@@ -15,9 +15,11 @@ function readLists(): Playlist[] {
   } catch { return [] }
 }
 
-export function Credit({song}:{song:Song}) {
+export function Credit({song,action,disabled}:{song:Song;action?:()=>void;disabled?:boolean}) {
   return <div className="credit">
-    <strong>{song.title}</strong>
+    {action ? <button className="song-title" disabled={disabled} onClick={action}>{song.title}</button> :
+      !song.playable && song.link && song.playable!==undefined ? <a className="song-title" href={song.link} target="_blank" rel="noreferrer">{song.title} ↗</a> :
+      <strong>{song.title}</strong>}
     <small>{song.artist && song.artist+' · '}
       {song.link ? <a href={song.link} target="_blank" rel="noreferrer">{song.source} ↗</a> : song.source}
       {song.license && <> · <a href={song.license} target="_blank" rel="noreferrer">
@@ -88,6 +90,11 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
     return save(lists.map((l,i)=>i===idx ? {...l,songs} : l))
   }
   const songs = tab==='search' ? results : list?.songs || []
+  const playable = songs.filter(s=>s.playable)
+  function addSong(song:Song) {
+    const target = list || {name:'ჩემი მუსიკა',songs:[]}
+    if (list ? change([...list.songs,song]) : save([{...target,songs:[song]}])) notify('შენახულია · '+target.name)
+  }
   return <div className="library">
     <div className="music-row">
       <button aria-pressed={tab==='search'} onClick={()=>setTab('search')}>ძიება</button>
@@ -111,21 +118,26 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
       <select aria-label="ფლეილისტი" value={idx} onChange={e=>select(Number(e.target.value))}>
         {lists.map((l,i)=><option key={l.name} value={i}>{l.name} ({l.songs.length})</option>)}
       </select>
-      {tab==='lists' && <><button disabled={busy || !songs.length} onClick={()=>session.editQueue('add',undefined,songs)}>ყველა რიგში</button>
+      {tab==='lists' && <><button disabled={busy || !playable.length} onClick={()=>session.editQueue('add',undefined,playable)}>რიგში დამატება ({playable.length})</button>
         <button onClick={()=>{if (confirm('წავშალო „'+list.name+'“?') && save(lists.filter((_,i)=>idx!==i))) select(0)}}>წაშლა</button></>}
     </div>}
     {notice && <small role="alert">{notice}</small>}
     <small role="status">{tab==='search' ? status : !songs.length ? 'ძიებიდან დაამატე ტრეკები ფლეილისტში.' : ''}</small>
-    <ul className="songs">{songs.map((s,i)=><li key={s.id}>
-      <Credit song={s}/>
-      {s.playable ? <div className="music-row">
-        <button disabled={busy} onClick={()=>play(s)}>▶ დაკვრა</button>
-        <button disabled={busy} onClick={()=>session.editQueue('add',undefined,[s])}>+ რიგში</button>
-        {tab==='lists' ? <button onClick={()=>change(songs.filter((_,j)=>i!==j))}>ამოღება</button> :
-          list ? <button disabled={list.songs.some(t=>t.id===s.id)} onClick={()=>change([...list.songs,s])}>
-            {list.songs.some(t=>t.id===s.id) ? '✓ შენახულია' : '+ ფლეილისტში'}</button>
-          : <button onClick={()=>setTab('lists')}>შექმენი ფლეილისტი</button>}
-      </div> : <small>მხოლოდ წყაროს გვერდზე</small>}
-    </li>)}</ul>
+    {!!songs.length && !playable.length && <small>ამ ჩანაწერებს ოთახში ვერ დავუკრავთ. შეგიძლია გახსნა წყაროს გვერდი ან შეინახო ბმული ფლეილისტში.</small>}
+    <ul className="songs">{songs.map((s,i)=>{
+      const saved = list?.songs.some(t=>t.id===s.id)
+      return <li key={s.id}>
+        <Credit song={s} action={s.playable ? ()=>play(s) : undefined} disabled={busy}/>
+        <div className="music-row">
+          {s.playable ? <>
+            <button disabled={busy} onClick={()=>play(s)}>▶ დაკვრა</button>
+            <button disabled={busy} onClick={()=>session.editQueue('add',undefined,[s])}>+ რიგში</button>
+          </> : s.link && <a className="source-open" href={s.link} target="_blank" rel="noreferrer">წყაროზე გახსნა ↗</a>}
+          {tab==='lists' ? <button onClick={()=>change(songs.filter((_,j)=>i!==j))}>ამოღება</button> :
+            <button disabled={!!saved} onClick={()=>addSong(s)}>{saved ? '✓ შენახულია' : '+ ფლეილისტში'}</button>}
+        </div>
+        {!s.playable && <small>მხოლოდ ბმული · ოთახში არ ირთვება</small>}
+      </li>
+    })}</ul>
   </div>
 }

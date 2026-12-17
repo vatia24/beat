@@ -702,3 +702,10 @@ input::placeholder {
 .songs .music-row { margin-top:8px; }
 .credit { flex:1; min-width:0; overflow-wrap:anywhere; }
 .credit small,.library small { display:block; color:var(--muted); line-height:1.6; }
+
+.song-title { display:block; width:100%; color:var(--ink); text-align:left; font-weight:700; padding:6px 0; background:none; border:none; overflow-wrap:anywhere; }
+.song-title:hover { text-decoration:underline; }
+.source-open { color:#245542; font-size:.85rem; font-weight:650; padding:10px 4px; }
+.library .music-row button { min-height:44px; padding-inline:9px; }
+.songs li .music-row { margin:4px 0; }
+.library .songs { max-height: max(260px,42vh); }

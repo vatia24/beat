@@ -23,6 +23,7 @@ export interface AudioFileInfo {
 }
 
 export interface RoomSnapshot {
+  upcoming?: RoomSnapshot
   id: string
   version: number
   videoId: string | null

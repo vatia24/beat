@@ -397,3 +397,58 @@ test('only host edits the shared queue and selecting a track consumes one entry'
   a.send({type:'queue',op:'remove',key:list[0].key});
   assert.deepEqual((await b.take('queue')).queue,[]);
 });
+
+test('preloads one stream, cancels on pause and queue edits, promotes on the exact frame boundary', {timeout:8000}, async t=>{
+  let time=1000;
+  const streams=[];
+  const {room}=await setup(t,{now:()=>time,startLeadMs:100,directProvider(){
+    const pcm=new PassThrough();
+    const worker={pcm,completed:Promise.resolve(true),stop(){this.stopped=true;pcm.destroy();}};
+    streams.push(worker);
+    pcm.end(Buffer.alloc(4*(48000*8+8367)));
+    return worker;
+  }});
+  const {join,url}=await room();
+  const h=await join(true);
+  const g=await join();
+  h.send({type:'command',action:'https',requestId:'load',version:0,musicId:'sample:215753'});
+  const file=(await h.take('state')).room.file;
+  const ready=async()=>{
+    for (const c of [h,g]) c.send({type:'fileReady',fileId:file.id,ready:true});
+    while ((await h.take('readiness')).ready!==2) {}
+  };
+  await ready();
+  const add={type:'queue',op:'add',tracks:[{id:'sample:1212705',title:'Second',artist:'Artist'}]};
+  h.send(add);
+  h.send({type:'command',action:'play',requestId:'go',version:1});
+  const start=(await h.take('state')).room;
+  const first=(await h.take('state')).room.upcoming;
+  assert.equal(first.anchorServerMs,start.anchorServerMs+(8+8367/48000)*1000);
+  assert.equal(first.version,3);
+  assert.ok((await (await fetch(url+'/'+first.file.id+'/manifest?codec=opus')).json()).next>0);
+  h.send({type:'command',action:'pause',requestId:'pause',version:2});
+  let paused;
+  do { paused=(await h.take('state')).room; } while (paused.version<3);
+  assert.equal(paused.upcoming,undefined);
+  assert.equal(streams[1].stopped,true);
+  assert.equal((await fetch(url+'/'+first.file.id+'/manifest')).status,404);
+  time+=2000;
+  h.send({type:'command',action:'play',requestId:'resume',version:3});
+  await h.take('state');
+  const second=(await h.take('state')).room.upcoming;
+  assert.notEqual(first.file.id,second.file.id);
+  h.send({type:'queue',op:'clear'});
+  assert.equal((await h.take('state')).room.upcoming,undefined);
+  assert.equal(streams[2].stopped,true);
+  time+=1500;
+  h.send(add);
+  const next=(await h.take('state')).room.upcoming;
+  const late=await join();
+  assert.equal(late.welcome.room.upcoming.file.id,next.file.id);
+  time=next.anchorServerMs+200;
+  const promoted=(await h.take('state')).room;
+  assert.deepEqual(promoted,next);
+  assert.equal(streams[0].stopped,true);
+  assert.equal(streams[3].stopped,undefined);
+  assert.deepEqual((await late.take('queue')).queue,[]);
+});

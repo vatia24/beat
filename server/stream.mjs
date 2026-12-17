@@ -34,7 +34,7 @@ export function youtubePcm(videoId) {
   source.stdout.on('data', chunk => log.bytes('sourceBytes', chunk.length))
   function stop() {
     for (const child of [decoder, source]) {
-      if (child.exitCode === null && !child.killed) child.kill('SIGKILL')
+      if (child.pid && child.exitCode === null && child.signalCode === null && !child.killed) child.kill('SIGKILL')
     }
   }
   const exits = [source, decoder].map(child => new Promise(resolve => {

@@ -9,8 +9,8 @@ type RecordInfo = {
 // Keep temporary media URLs out of saved playlists and queue messages.
 const records = new Map<string,{record:RecordInfo,until:number}>()
 function parse(raw: RecordInfo) {
-  if (!/^[a-f0-9-]{36}$/.test(raw.id) || !['by','cc0'].includes(raw.license) ||
-      !/^https:\/\/creativecommons\.org\/(licenses\/by|publicdomain\/zero)\/[1-4]\.0\/$/.test(raw.license_url) ||
+  if (!/^[a-f0-9-]{36}$/.test(raw.id) || !['by','by-sa','cc0'].includes(raw.license) ||
+      !/^https:\/\/creativecommons\.org\/(licenses\/by(-sa)?|publicdomain\/zero)\/[1-4]\.0\/$/.test(raw.license_url) ||
       !raw.url?.startsWith('https://') || !raw.foreign_landing_url?.startsWith('https://')) return
   const record = {id:raw.id,title:String(raw.title || '').slice(0,160),creator:String(raw.creator || '').slice(0,100),
     duration:Number(raw.duration),source:String(raw.source).slice(0,40),license:raw.license,license_url:raw.license_url,
@@ -30,7 +30,7 @@ export async function openSearch(q:string, signal:AbortSignal):Promise<Song[]> {
   let retry = 0
   try { retry=Number(sessionStorage.getItem('beatroom:ov-retry')) } catch { /* No storage */ }
   if (retry>Date.now()) throw Error('quota')
-  const r=await fetch(endpoint+'?category=music&license=by,cc0&page_size=40&q='+encodeURIComponent(q),{signal})
+  const r=await fetch(endpoint+'?category=music&license=by,by-sa,cc0&page_size=40&q='+encodeURIComponent(q),{signal})
   if (r.status===429) {
     try { sessionStorage.setItem('beatroom:ov-retry',String(Date.now()+1000*(Number(r.headers.get('retry-after')) || 60))) } catch { /* No storage */ }
   }

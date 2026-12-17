@@ -435,15 +435,8 @@ function Room({ id }: { id: string }) {
   useEffect(()=>()=>closeRoomAudio(),[id])
   async function playMusic(song: Song | QueueItem) {
     if (!room || resolving || !connected || commandPending) return
-    setMusicError('')
-    if (/^yt:[\w-]{11}$/.test(song.id)) {
-      if (sendCommand('track',song.id.slice(3))) {
-        setSource('music')
-        setAuto(room.version+1)
-      }
-      return
-    }
     setResolving(true)
+    setMusicError('')
     try {
       void roomAudio().resume().catch(()=>{})
       const record = await openRecord(song.id).catch(()=>undefined)
@@ -467,11 +460,6 @@ function Room({ id }: { id: string }) {
   useEffect(()=>{
     if (!isHost || !room || auto===null) return
     if (room.version > auto || session.error) { setAuto(null); return }
-    if (room.version===auto && room.videoId && active && !room.playing) {
-      document.querySelector('.player-stage')?.scrollIntoView({block:'center'})
-      if (sendCommand('play',undefined,{version:auto})) setAuto(null)
-      return
-    }
     if (room.version !== auto || !room.file?.music || room.playing || !active ||
         localReady !== room.file.id || !session.readyCount) return
     const together = session.readyCount >= session.participants

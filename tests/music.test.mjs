@@ -7,6 +7,7 @@ test('isolates provider failure and only offers eligible HTTPS tracks for room p
   const library=musicLibrary(new Map(), async url=>{
     if (url.includes('archive.org')) return Response.json({response:{docs:[]}})
     if (url.includes('ccmixter.org')) return Response.json([])
+    if(url.includes('commons.wikimedia.org')) return Response.json({})
     calls++
     if (url.includes('audius')) throw Error('timeout')
     const track={title:'Demo', creator:'Artist', license:'by', license_url:'https://creativecommons.org/licenses/by/4.0/',

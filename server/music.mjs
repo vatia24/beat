@@ -1,3 +1,4 @@
+import { artists, artistSearch, commons } from './collections.mjs'
 import { audioUrl } from './https-audio.mjs'
 
 const ov = 'https://api.openverse.org/v1/audio/'
@@ -14,7 +15,7 @@ const samples = [
 }))
 
 const secure = url => audioUrl(url)?.href
-const permitted = url => /^https:\/\/creativecommons\.org\/(licenses\/by|publicdomain\/zero)\/[1-4]\.0\/$/.test(url)
+const permitted = url => /^https:\/\/creativecommons\.org\/(licenses\/by(-sa)?|publicdomain\/zero)\/[1-4]\.0\/$/.test(url)
 function normalize(provider, t) {
   const item = { id: provider+':'+t.id, title: String(t.title || t.name || '').slice(0,160),
     artist: String(t.creator || t.artist_name || t.user?.name || '').slice(0,100),
@@ -23,7 +24,7 @@ function normalize(provider, t) {
     item.source = 'Openverse · '+t.source
     item.link = secure(t.foreign_landing_url)
     item.license = secure(t.license_url)
-    if (['by','cc0'].includes(t.license) && item.link && permitted(item.license)) item.url = secure(t.url)
+    if (['by','by-sa','cc0'].includes(t.license) && item.link && permitted(item.license)) item.url = secure(t.url)
   } else if (provider === 'au') {
     item.source = 'Audius'
     item.link = secure('https://audius.co/'+String(t.permalink || '').replace(/^\/+/, ''))
@@ -102,7 +103,7 @@ async function archiveSearch(fetcher, q, id, provider, page) {
   const term = q.replace(/[^\p{L}\p{N} ]/gu,' ').trim()
   if (!term) return []
   const licenses = ['http://creativecommons.org/licenses/by/3.0/','https://creativecommons.org/licenses/by/4.0/',
-    'https://creativecommons.org/publicdomain/zero/1.0/'].map(url=>'licenseurl:"'+url+'"').join(' OR ')
+    'https://creativecommons.org/licenses/by-sa/4.0/','http://creativecommons.org/licenses/by-sa/3.0/','https://creativecommons.org/publicdomain/zero/1.0/'].map(url=>'licenseurl:"'+url+'"').join(' OR ')
   const scope = indie ? 'mediatype:audio AND ('+collections.map(c=>'collection:'+c).join(' OR ')+') AND NOT identifier:jamendo-*' : 'identifier:jamendo-*'
   const query = scope+' AND ('+licenses+') AND (format:"VBR MP3" OR format:"128Kbps MP3") AND (title:"'+term+'" OR creator:"'+term+'" OR subject:"'+term+'")'
   const data = await load('advancedsearch.php?q='+encodeURIComponent(query)+'&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=collection&fl[]=licenseurl&rows='+pageSizes[provider]+'&page='+page+'&output=json')
@@ -115,17 +116,18 @@ export function musicLibrary(catalog, fetcher = fetch, key = process.env.JAMENDO
   const local = () => [...catalog.values()].map(({file}) => ({
     id:'local:'+file.id, title:file.name, artist:'', source:'Beatroom', catalogId:file.id,
   }))
-  const providers = {cc:'ccMixter',net:'IA Indie',ia:'Internet Archive',ov:'Openverse',au:'Audius',...(key ? {jm:'Jamendo'} : {})}
+  const providers = {wm:'Wikimedia Commons',cc:'ccMixter',net:'IA Indie',ia:'Internet Archive',ov:'Openverse',au:'Audius',...(key ? {jm:'Jamendo'} : {})}
   async function query(provider, q, id, page=1) {
+    if (provider==='wm') return commons(fetcher,q,id,page)
     if (provider==='ia' || provider==='net') return archiveSearch(fetcher,q,id,provider,page)
     if (provider==='cc') return mixter(fetcher,q,id,page)
     const size = pageSizes[provider]
     const paging = 'limit='+size+'&offset='+(page-1)*size
     if (!id && provider==='ov' && Date.now()<retryOpenverse) throw Error('quota')
     const value = encodeURIComponent(id || q)
-    const url = provider === 'ov' ? ov+(id ? value+'/' : '?category=music&license=by,cc0&page_size='+size+'&page='+page+'&q='+value)
+    const url = provider === 'ov' ? ov+(id ? value+'/' : '?category=music&license=by,by-sa,cc0&page_size='+size+'&page='+page+'&q='+value)
       : provider === 'au' ? au+(id ? '/'+value+'?' : '/search?'+paging+'&query='+value+'&')+'app_name=Beatroom'
-      : jm+'?client_id='+encodeURIComponent(key)+'&format=json&audioformat=mp32&'+(id?'id=':paging+'&include=musicinfo&ccnc=false&ccnd=false&ccsa=false&search=')+value
+      : jm+'?client_id='+encodeURIComponent(key)+'&format=json&audioformat=mp32&'+(id?'id=':paging+'&include=musicinfo&ccnc=false&ccnd=false&search=')+value
     const r = await fetcher(url,{headers:{'User-Agent':'Beatroom/1.0'},signal:AbortSignal.timeout(5500)})
     if (r.status===429 && provider==='ov' && !id)
       retryOpenverse=Date.now()+1000*(Number(r.headers.get('retry-after')) || 60)
@@ -145,12 +147,13 @@ export function musicLibrary(catalog, fetcher = fetch, key = process.env.JAMENDO
   function lookup(id) {
     if (typeof id !== 'string') return
     if (id.startsWith('local:')) return local().find(t=>t.id===id)
+    if (artists.has(id)) return artists.get(id)
     const item = items.get(id)
     return samples.find(t=>t.id===id) || (item?.until > Date.now() ? item.track : undefined)
   }
   async function resolve(id) {
     let track = lookup(id)
-    if ((!track || track.preview) && /^(cc:\d{1,15}|net:[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}|ia:jamendo-\d{1,15}|ov:[a-f0-9-]{36}|au:[\w-]{1,32}|jm:\d{1,15})$/.test(id)) {
+    if ((!track || track.preview) && /^(wm:\d{1,12}|cc:\d{1,15}|net:[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}|ia:jamendo-\d{1,15}|ov:[a-f0-9-]{36}|au:[\w-]{1,32}|jm:\d{1,15})$/.test(id)) {
       track = undefined
       const [provider, token] = id.split(':')
       if (providers[provider]) track = (await query(provider,'',token)).find(t=>t.id===id)
@@ -164,10 +167,11 @@ export function musicLibrary(catalog, fetcher = fetch, key = process.env.JAMENDO
     if (cached?.until > Date.now()) return cached.promise
     if (searches.size >= 100) searches.delete(searches.keys().next().value)
     const promise = (async () => {
-      const names = q ? Object.keys(providers).filter(p=>p!=='ov'||page===1) : []
+      const selected=artistSearch(q,page)
+      const names = q && !['josh woodward','scott buckley'].includes(term) ? Object.keys(providers).filter(p=>p!=='ov'||page===1) : []
       const responses = await Promise.allSettled(names.map(p=>query(p,q,null,page)))
       const localMatches = [...local(), ...samples].filter(t=>(t.artist+' '+t.title).toLowerCase().includes(term))
-      const tracks = localMatches.slice((page-1)*30,page*30)
+      const tracks = [...selected.rows,...localMatches.slice((page-1)*30,page*30)]
       const failed = []
       responses.forEach((r,i)=>r.status==='fulfilled' ? tracks.push(...r.value) : failed.push(providers[names[i]]))
       // Rank direct playback above album candidates, then links. Exact matches
@@ -187,13 +191,13 @@ export function musicLibrary(catalog, fetcher = fetch, key = process.env.JAMENDO
           const text = [t.artist,t.title,t.tags].join(' ').normalize('NFKC').toLowerCase()
           if (!words.every(w=>text.includes(w))) return false
         }
-        const token = t.link || t.id
+        const token = t.id.startsWith('jw:') ? t.id : t.link || t.id
         if (seen.has(token)) return false
         seen.add(token)
         return true
       }).map(remember).sort((a,b)=>Number(b.playable)-Number(a.playable))
-      const more = page<50 && (localMatches.length>page*30 || responses.some((r,i)=>
-        r.status==='fulfilled' && names[i]!=='ov' && r.value.length>=pageSizes[names[i]]))
+      const more = page<50 && (selected.more || localMatches.length>page*30 || responses.some((r,i)=>
+        r.status==='fulfilled' && names[i]!=='ov' && (r.value.more || r.value.length>=pageSizes[names[i]])))
       return {results,failed,jamendo:!!key,more,page}
     })()
     searches.set(cacheKey,{promise,until:Date.now()+60000})

@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { openSearch } from './openverse'
-import { hits, videoSong } from './hits'
-import { musicUrl, youtubeSearchUrl } from './endpoints'
+import { musicUrl } from './endpoints'
 import type { QueueItem, Song } from './protocol'
 import type { useRoom } from './useRoom'
 
@@ -24,7 +23,7 @@ export function Credit({song,action,disabled}:{song:Song;action?:()=>void;disabl
     <small>{song.artist && song.artist+' · '}
       {song.link ? <a href={song.link} target="_blank" rel="noreferrer">{song.source} ↗</a> : song.source}
       {song.license && song.playable!==false && <> · <a href={song.license} target="_blank" rel="noreferrer">
-        {song.license.includes('/zero/') ? 'CC0' : 'CC BY'} · Opus</a></>}
+        {song.license.includes('/zero/') ? 'CC0' : song.license.includes('/by-sa/') ? 'CC BY-SA' : 'CC BY'} · Opus</a></>}
       {song.preview && ' · პირველი MP3'}
       {!!song.seconds && ' · '+Math.floor(song.seconds/60)+':'+String(song.seconds%60).padStart(2,'0')}
     </small>
@@ -58,37 +57,11 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
   const [query,submit] = useState({q:'',page:1})
   const [more,setMore] = useState(false)
   const [loading,setLoading] = useState(false)
-  const [onlyPlayable,togglePlayable] = useState(false)
+  const [onlyPlayable,togglePlayable] = useState(true)
   const [source,setSource] = useState('')
   const [results,setResults] = useState<Song[]>([])
   const [status,setStatus] = useState('')
   const list = lists[idx]
-  const [videos,setVideos] = useState(hits)
-  const [videoStatus,setVideoStatus] = useState('')
-  const [showVideos,show] = useState(false)
-  const searchText = query.q
-  const [retry,repeat] = useState(0)
-  useEffect(()=>{
-    const words = searchText.toLowerCase().split(/\s+/)
-    const matches = hits.filter(t=>words.every(w=>(t.artist+' '+t.title).toLowerCase().includes(w)))
-    setVideos(matches)
-    setVideoStatus('')
-    if (searchText.length<2) return
-    const cancel = new AbortController()
-    setVideoStatus('ვეძებ…')
-    fetch(youtubeSearchUrl(searchText)+'&music=1',{signal:cancel.signal}).then(async r=>{
-      if (!r.ok) throw Error()
-      const {results} = await r.json()
-      if (cancel.signal.aborted) return
-      const decode = (s:string)=>s.replaceAll('&amp;','&').replaceAll('&#39;',"'").replaceAll('&quot;','"')
-      const found = results.map((t:{id:string;channel:string;title:string})=>videoSong(t.id,decode(t.channel),decode(t.title)))
-      const unique = new Map<string,Song>()
-      for (const song of [...found,...matches]) unique.set(song.id,song)
-      setVideos([...unique.values()])
-      setVideoStatus(unique.size ? '' : 'ვიდეო ვერ მოიძებნა.')
-    }).catch(()=>{if (!cancel.signal.aborted) setVideoStatus('YouTube ძიება დროებით მიუწვდომელია. შეგიძლია ჩასვა ვიდეოს ბმული YouTube ჩანართში.')})
-    return ()=>cancel.abort()
-  },[searchText,retry])
   useEffect(()=>{
     const cancel = new AbortController()
     setLoading(true)
@@ -115,7 +88,7 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
       setResults(previous=>{
         const entries = new Map<string,Song>()
         for (const s of [...previous,...data.results] as Song[]) {
-          const key=s.link || s.id
+          const key=s.id.startsWith('jw:') ? s.id : s.link || s.id
           if (!entries.has(key) || (!entries.get(key)?.playable && s.playable)) entries.set(key,s)
         }
         const rank = (s:Song)=>s.playable ? s.preview ? 1 : 0 : 2
@@ -137,14 +110,6 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
   const filtered = results.filter(s=>!source || s.source===source)
   const songs = tab==='search' ? filtered.filter(s=>!onlyPlayable || s.playable) : list?.songs || []
   const playable = songs.filter(s=>s.playable)
-  function alternatives(song:Song) {
-    const q = (song.title.toLowerCase().includes(song.artist.toLowerCase()) ? song.title : song.artist+' '+song.title).slice(0,80)
-    setTerm(q)
-    setTab('search')
-    show(true)
-    if (q===searchText) repeat(n=>n+1)
-    submit({q,page:1})
-  }
   function addSong(song:Song) {
     const target = list || {name:'ჩემი მუსიკა',songs:[]}
     if (list ? change([...list.songs,song]) : save([{...target,songs:[song]}])) notify('შენახულია · '+target.name)
@@ -154,7 +119,7 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
       <button aria-pressed={tab==='search'} onClick={()=>setTab('search')}>ძიება</button>
       <button aria-pressed={tab==='lists'} onClick={()=>setTab('lists')}>ფლეილისტები · {lists.length}</button>
     </div>
-    {tab==='search' ? <form className="music-row" onSubmit={e=>{e.preventDefault();if(term.trim()===searchText) repeat(n=>n+1);show(!!term.trim());submit({q:term.trim(),page:1})}}>
+    {tab==='search' ? <form className="music-row" onSubmit={e=>{e.preventDefault();submit({q:term.trim(),page:1})}}>
       <input type="search" maxLength={80} value={term} onChange={e=>setTerm(e.target.value)} placeholder="სიმღერა ან არტისტი" aria-label="სიმღერა ან არტისტი"/>
       <button type="submit">მოძებნა</button>
     </form> : <>
@@ -168,6 +133,10 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
       </form>
       <small>ფლეილისტები ამ ბრაუზერში ინახება.</small>
     </>}
+    {tab==='search' && <div className="music-row" aria-label="კოლექციები">
+      {['','House','Techno','Jazz','Rock','Pop','Hip Hop','Beethoven','Josh Woodward','Scott Buckley'].map(q=>
+        <button key={q} aria-pressed={query.q===q} onClick={()=>{setTerm(q);submit({q,page:1})}}>{q||'კოლექცია'}</button>)}
+    </div>}
     {list && <div className="music-row">
       <select aria-label="ფლეილისტი" value={idx} onChange={e=>select(Number(e.target.value))}>
         {lists.map((l,i)=><option key={l.name} value={i}>{l.name} ({l.songs.length})</option>)}
@@ -176,23 +145,6 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
         <button onClick={()=>{if (confirm('წავშალო „'+list.name+'“?') && save(lists.filter((_,i)=>idx!==i))) select(0)}}>წაშლა</button></>}
     </div>}
     {notice && <small role="alert">{notice}</small>}
-    {tab==='search' && <div className="music-row">
-      <button aria-expanded={showVideos} onClick={()=>show(!showVideos)}>{showVideos?'▾':'▸'} YouTube · {searchText?'მუსიკა':'ჰიტები'} ({videos.length})</button>
-      {videoStatus && <small role="status">{videoStatus}</small>}
-    </div>}
-    {tab==='search' && showVideos && videos.length>0 && <>
-      <small>ხილული YouTube პლეერი · მიახლოებითი სინქრონი. ზოგ ვიდეოზე შეიძლება დაგჭირდეს პლეერზე შეხება.</small>
-      <ul className="songs" aria-label="YouTube მუსიკა" key={searchText}>{videos.map(video=><li key={video.id}>
-        <Credit song={video} action={()=>play(video)} disabled={busy}/>
-        <div className="music-row">
-          <button disabled={busy} onClick={()=>play(video)}>▶ YouTube-ზე დაკვრა</button>
-          <button onClick={()=>alternatives(video)}>სხვა ვერსიები</button>
-          <button disabled={list?.songs.some(s=>s.id===video.id)} onClick={()=>addSong(video)}>
-            {list?.songs.some(s=>s.id===video.id)?'✓ შენახულია':'+ ფლეილისტში'}</button>
-        </div>
-      </li>)}</ul>
-    </>}
-    {tab==='search' && <strong>სინქრონული აუდიო</strong>}
     {tab==='search' && results.length>0 && <div className="music-row">
       <button aria-pressed={onlyPlayable} onClick={()=>togglePlayable(!onlyPlayable)}>მხოლოდ დასაკრავი</button>
       <select aria-label="კატალოგი" value={source} onChange={e=>setSource(e.target.value)}>
@@ -202,23 +154,23 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
     </div>}
     <small role="status">{tab==='search' ? <>
       {results.length>0 && <>ოთახში დაკვრა · {playable.length} / {filtered.length}</>}
-      {loading ? ' ვეძებ…' : !songs.length && ' შესაბამისი ტრეკი ვერ მოიძებნა.'}
+      {loading ? ' ვეძებ…' : !songs.length && (onlyPlayable && filtered.length ? ' მხოლოდ ბმულები მოიძებნა. მათ სანახავად გამორთე ფილტრი.' : ' შესაბამისი ტრეკი ვერ მოიძებნა.')}
       {status && <span> {status}</span>}
     </> : !songs.length ? 'ძიებიდან დაამატე ტრეკები ფლეილისტში.' : ''}</small>
-    {!!songs.length && !playable.length && !songs.some(t=>t.id.startsWith('yt:')) && <small>ამ ჩანაწერებს ოთახში ვერ დავუკრავთ. შეგიძლია გახსნა წყაროს გვერდი ან შეინახო ბმული ფლეილისტში.</small>}
+    {!!songs.length && !playable.length && <small>ამ ჩანაწერებს ოთახში ვერ დავუკრავთ. შეგიძლია გახსნა წყაროს გვერდი ან შეინახო ბმული ფლეილისტში.</small>}
     <ul className="songs">{songs.map((s,i)=>{
       const saved = list?.songs.some(t=>t.id===s.id)
       return <li key={s.id}>
-        <Credit song={s} action={s.playable || s.id.startsWith('yt:') ? ()=>play(s) : undefined} disabled={busy}/>
+        <Credit song={s} action={s.playable ? ()=>play(s) : undefined} disabled={busy}/>
         <div className="music-row">
-          {s.id.startsWith('yt:') ? <><button disabled={busy} onClick={()=>play(s)}>▶ YouTube-ზე დაკვრა</button><button onClick={()=>alternatives(s)}>სხვა ვერსიები</button></> : s.playable ? <>
+          {s.playable ? <>
             <button disabled={busy} onClick={()=>play(s)}>▶ დაკვრა</button>
             <button disabled={busy} onClick={()=>session.editQueue('add',undefined,[s])}>+ რიგში</button>
           </> : s.link && <a className="source-open" href={s.link} target="_blank" rel="noreferrer">წყაროზე გახსნა ↗</a>}
           {tab==='lists' ? <button onClick={()=>change(songs.filter((_,j)=>i!==j))}>ამოღება</button> :
             <button disabled={!!saved} onClick={()=>addSong(s)}>{saved ? '✓ შენახულია' : '+ ფლეილისტში'}</button>}
         </div>
-        {s.id.startsWith('yt:') ? <small>YouTube · მიახლოებითი სინქრონი · ხელით დაკვრა</small> : !s.playable && <small>მხოლოდ ბმული · ოთახში არ ირთვება</small>}
+        {!s.playable && <small>მხოლოდ ბმული · ოთახში არ ირთვება</small>}
       </li>
     })}</ul>
     {tab==='search' && more && <button className="btn btn-secondary" disabled={loading}

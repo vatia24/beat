@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { mediaFileUrl } from './endpoints'
 import { DriftController, OutputClock, RateHistory, startPoint, voiceAction } from './file-clock'
 import type { RoomSnapshot } from './protocol'
+import type { Telemetry } from './Diagnostics'
 import { fileStartReady, localAnchorMs, timelineTarget, type PlaybackSamplePayload } from './sync-diagnostics'
 
 const OFFSET_KEY = 'beatroom-speaker-offset'
@@ -13,7 +14,7 @@ interface Props {
   serverNow: () => number | null
   connected: boolean
   clockReady: boolean
-  onTelemetry: (value: { position: number | null; state: string; duration?: number }) => void
+  onTelemetry: (value: Telemetry) => void
   onReadyChange: (fileId: string, ready: boolean) => void
   onPlaybackSample: (payload: PlaybackSamplePayload) => void
 }
@@ -98,6 +99,9 @@ export default function FilePlayer(props: Props) {
     let playerState: PlayerState = 'LOADING'
     let lastSampleAt = 0
     let dirty = true
+    let resyncCount = 0
+    let scheduledAt: number | null = null
+    let estimatedOutputAt: number | null = null
     const abort = new AbortController()
     setError('')
     setStartReady(false)
@@ -138,7 +142,12 @@ export default function FilePlayer(props: Props) {
     function report(next: PlayerState, position: number | null = null, forceSample = false) {
       playerState = next
       setState(next)
-      latest.current.onTelemetry({ state: next, position, duration: buffer?.duration })
+      latest.current.onTelemetry({
+        state: next, position, resyncCount, scheduledAt, estimatedOutputAt,
+        rate: voice?.source.playbackRate.value,
+        bufferAhead: buffer ? Math.max(0, buffer.duration - (position ?? latest.current.room.anchorMediaSec)) : null,
+        outputSource: context ? (outputClock.usingTimestamp ? 'getOutputTimestamp' : 'latencyFallback') : undefined,
+      })
       emitSample(next, position, voice?.source.playbackRate.value ?? 1, forceSample)
     }
 
@@ -167,6 +176,11 @@ export default function FilePlayer(props: Props) {
         ctx.currentTime,
       )
       const old = voice
+      if (old && appliedVersion === room.version) resyncCount++
+      if (appliedVersion !== room.version) {
+        scheduledAt = performance.now()
+        estimatedOutputAt = scheduledAt + (when - outputSec) * 1000
+      }
       appliedVersion = room.version
       lastRestartMs = performance.now()
       if (offset >= audio.duration) {
@@ -229,6 +243,7 @@ export default function FilePlayer(props: Props) {
       const action = voiceAction({ canRender: true, roomPlaying: room.playing, roomVersion: room.version,
         appliedVersion, clockFresh: serverMs !== null, force })
       if (action === 'stop') {
+        scheduledAt = estimatedOutputAt = null
         if (voice) stop()
         appliedVersion = -1
         return report(room.anchorMediaSec > 0 ? 'PAUSED' : 'READY', Math.min(buffer.duration, room.anchorMediaSec))

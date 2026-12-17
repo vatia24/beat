@@ -5,6 +5,8 @@ import { YouTubeResync } from "./youtube-resync";
 import { YouTubeAutoSync } from "./youtube-auto-sync";
 
 export interface YouTubeTelemetry {
+  rate?: number;
+  resyncCount?: number;
   position: number | null;
   state: string;
 }
@@ -58,6 +60,7 @@ function ActivePlayer(props: PanelProps & {
   const [autoSync, setAutoSync] = useState(true);
   const autoSyncEnabled = useRef(autoSync);
   autoSyncEnabled.current = autoSync;
+  const resyncCount = useRef(0);
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState("YouTube პლეერი იტვირთება.");
   const [fault, setFault] = useState("");
@@ -100,6 +103,8 @@ function ActivePlayer(props: PanelProps & {
     lastState.current = state;
     const seconds = ready.current ? player.current?.getCurrentTime() : null;
     latest.current.onTelemetry({
+      rate: ready.current ? player.current?.getPlaybackRate?.() : undefined,
+      resyncCount: resyncCount.current,
       state,
       position: typeof seconds === "number" && Number.isFinite(seconds) ? seconds : null,
     });
@@ -358,6 +363,7 @@ function ActivePlayer(props: PanelProps & {
     held.current = false;
     applied.current = room.version;
     manual.current = new YouTubeResync(room.version, performance.now());
+    resyncCount.current++;
     setChecking(true);
     setNotice("ამ ტელეფონის პლეერის პოზიცია მოწმდება…");
     tickManual();

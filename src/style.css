@@ -431,6 +431,7 @@ input::placeholder {
   margin-top: 14px;
 }
 .source-choice {
+  flex-wrap: wrap;
   display: inline-flex;
   gap: 4px;
   padding: 4px;

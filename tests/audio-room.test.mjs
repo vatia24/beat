@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { on, once } from 'node:events';
 import { request } from 'node:http';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
@@ -84,6 +85,51 @@ test('stale readiness cannot start everyone and an old end cannot stop a new ses
   assert.equal(playing.playing, true);
 });
 
+test('progressive stream shares one worker, preserves split frames and invalidates replaced media', async t => {
+  const pcm = new PassThrough();
+  let calls = 0;
+  let stopped = false;
+  const { room } = await setup(t, { streamProvider: () => {
+    calls++;
+    return { pcm, completed: Promise.resolve(true), stop() { stopped = true; pcm.destroy(); } };
+  } });
+  const { url, join } = await room();
+  const host = await join(true);
+  const guest = await join();
+  await host.take('presence');
+  const command = { type: 'command', action: 'stream', videoId: 'bqcPx0KRsRM', version: 0, requestId: 's' };
+  guest.send(command);
+  assert.equal((await guest.take('error')).code, 'forbidden');
+  host.send(command);
+  const selected = (await host.take('state')).room;
+  assert.deepEqual((await guest.take('state')).room, selected);
+  assert.equal(calls, 1);
+  const root = url + '/' + selected.file.id;
+  const get = part => fetch(root + '/' + part, { headers: { Origin: frontend } });
+  assert.equal((await get(0)).status, 204);
+  const bytes = Buffer.alloc(960004);
+  bytes[95999] = 17;
+  bytes[96000] = 33;
+  pcm.write(bytes.subarray(0, 95999));
+  pcm.write(bytes.subarray(95999, 960000));
+  const manifest = await (await get('manifest')).json();
+  assert.equal(manifest.next, 10);
+  assert.equal(manifest.endFrame, null);
+  for (const index of [1, 0, 1]) {
+    const response = await get(index);
+    assert.equal(response.headers.get('access-control-allow-origin'), frontend);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes.subarray(index * 96000, (index + 1) * 96000));
+  }
+  pcm.end(bytes.subarray(960000));
+  assert.equal((await (await get('manifest')).json()).endFrame, 240001);
+  assert.equal((await (await get(10)).arrayBuffer()).byteLength, 4);
+  assert.equal((await get(11)).status, 416);
+  host.send({ ...command, version: 1, action: 'track', requestId: 'replace' });
+  await host.take('state');
+  assert.equal(stopped, true);
+  assert.equal((await get(1)).status, 404);
+});
+
 async function setup(t, options = {}) {
   const app = createBeatroomServer({ publicOrigin: frontend, ...options });
   app.server.listen(0, '127.0.0.1');
@@ -139,6 +185,9 @@ test('host file upload, CORS and public bytes, independent readiness, play, rewi
   assert.equal((await put(-1)).status, 400);
   assert.equal((await put(0, Buffer.alloc(64, 0))).status, 415);
   assert.equal((await put(0, Buffer.alloc(32, 0), { 'content-type': 'text/plain' })).status, 415);
+  assert.equal((await put(0, Buffer.from('ID3arbitrary text'))).status, 415);
+  assert.equal((await put(0, wav, { 'Content-Type': 'text/plain' })).status, 415);
+  assert.equal((await put(0, wav, { 'Content-Type': 'audio/wav, text/plain' })).status, 415);
 
   const selected = await put(0);
   assert.equal(selected.status, 200);

@@ -13,6 +13,8 @@ import "./style.css";
 import YouTubePanel from "./YouTubePanel";
 import FilePlayer from "./FilePlayer";
 import HostSyncPanel from "./HostSyncPanel";
+import StreamPlayer from "./StreamPlayer";
+import Diagnostics, { type Telemetry } from "./Diagnostics";
 import FileUpload from "./FileUpload";
 import { roomApiUrl, youtubeSearchUrl, catalogUrl } from "./endpoints";
 import { parseYoutubeId } from "./links";
@@ -222,7 +224,8 @@ function Share({ id }: { id: string }) {
     </section>
   );
 }
-function TrackForm({ choose, chooseCatalog, disabled, current }: {
+function TrackForm({ choose, chooseCatalog, disabled, current, stream }: {
+  stream: boolean;
   choose: (id: string) => boolean;
   chooseCatalog: (id: string) => boolean;
   disabled: boolean;
@@ -241,6 +244,10 @@ function TrackForm({ choose, chooseCatalog, disabled, current }: {
     e.preventDefault();
     const query = value.trim();
     const videoId = parseYoutubeId(query);
+    if (stream && videoId) {
+      if (choose(videoId)) { setValue(""); setError(""); }
+      return;
+    }
     if (videoId) {
       controller.current?.abort();
       const request = new AbortController();
@@ -323,12 +330,15 @@ function TrackForm({ choose, chooseCatalog, disabled, current }: {
   </form>;
 }
 
-type Telemetry = { position: number | null; state: string; duration?: number };
 const names: Record<string, string> = {
   PLAYING: "უკრავს",
   PAUSED: "პაუზა",
   CUED: "ვიდეო არჩეულია",
   BUFFERING: "იტვირთება",
+  LOCKED: "ჩართე ხმა",
+  RETRYING: "ხელახლა დაკავშირება",
+  HIDDEN: "ფონზეა",
+  INTERRUPTED: "შეჩერებულია",
   ENDED: "დასრულდა",
   UNSTARTED: "არ დაწყებულა",
   ERROR: "შეცდომა",
@@ -366,14 +376,18 @@ function Room({ id }: { id: string }) {
   const { room, role, connected, serverNow, sendCommand, commandPending } =
     session;
   const latest = useRef({ room, serverNow });
+  const playClick = useRef<{ version: number; at: number } | null>(null);
+  const selection = useRef<{ version: number; at: number } | null>(null);
   latest.current = { room, serverNow };
   const [sample, setSample] = useState<{
     v: number;
+    localMs: number;
+    serverMs: number | null;
     data: Telemetry;
     target: number | null;
-  }>({ v: -1, data: { position: null, state: "WAITING" }, target: null });
+  }>({ v: -1, localMs: 0, serverMs: null, data: { position: null, state: "WAITING" }, target: null });
   const [now, setNow] = useState<number | null>(null);
-  const [source, setSource] = useState<"file" | "youtube" | null>(null);
+  const [source, setSource] = useState<"file" | "youtube" | "stream" | null>(null);
   const [uploading, setUploading] = useState(false);
   const [localReady, setLocalReady] = useState<string | null>(null);
   const onReadyChange = useCallback((fileId: string, ready: boolean) => {
@@ -384,7 +398,9 @@ function Room({ id }: { id: string }) {
   const endSentFor = useRef(-1);
   const onTelemetry = useCallback((data: Telemetry) => {
     const { room: r, serverNow: clock } = latest.current;
-    setSample({ v: r?.version ?? -1, data, target: target(r, clock()) });
+    const localMs = performance.now();
+    const serverMs = clock();
+    setSample({ v: r?.version ?? -1, localMs, serverMs, data, target: target(r, serverMs) });
   }, []);
   const onPlaybackSample = session.reportPlaybackSample;
   useEffect(() => {
@@ -394,9 +410,18 @@ function Room({ id }: { id: string }) {
     return () => clearInterval(timer);
   }, [serverNow]);
   const isHost = role === "host";
-  const sourceTab = source ?? (room?.videoId ? "youtube" : "file");
+  const sourceTab = source ?? (room?.file?.stream ? "stream" : room?.videoId ? "youtube" : "file");
+  const AudioPlayer = room?.file?.stream ? StreamPlayer : FilePlayer;
   const waiting = room?.playing && now !== null && now < room.anchorServerMs;
   const active = connected && session.clockReady && !commandPending;
+  function transport(startPolicy: "ready" | "together") {
+    if (!room) return;
+    if (room.playing) {
+      sendCommand("pause");
+    } else if (sendCommand("play", undefined, { startPolicy })) {
+      playClick.current = { version: room.version + 1, at: performance.now() };
+    }
+  }
   const matched = sample.v === room?.version;
   const d = matched ? sample.data : { position: null, state: "WAITING" };
   useEffect(() => {
@@ -452,20 +477,29 @@ function Room({ id }: { id: string }) {
                     onClick={() => setSource("file")}>აუდიოფაილი</button>
                   <button type="button" disabled={uploading} aria-pressed={sourceTab === "youtube"}
                     onClick={() => setSource("youtube")}>YouTube</button>
+                  {session.streaming && <button type="button" disabled={uploading} aria-pressed={sourceTab === "stream"}
+                    onClick={() => setSource("stream")}>სტრიმი</button>}
                 </div>
+                {sourceTab === "stream" && <p className="status-note">YouTube აუდიო · ჩართეთ ხმა ორივე ტელეფონზე და დაელოდეთ 5-წამიან ბუფერს.</p>}
                 {sourceTab === "file" ? (
                   <FileUpload room={room} token={token} busy={uploading} setBusy={setUploading}
+                    onStart={() => { selection.current = { version: room.version + 1, at: performance.now() }; }}
                     disabled={!connected || commandPending} />
                 ) : <TrackForm
+                  key={sourceTab} stream={sourceTab === "stream"}
                   current={room?.videoId ?? null}
-                  choose={(v) => sendCommand("track", v)}
+                  choose={(v) => {
+                    if (!sendCommand(sourceTab === "stream" ? "stream" : "track", v)) return false;
+                    selection.current = { version: room.version + 1, at: performance.now() };
+                    return true;
+                  }}
                   chooseCatalog={(id) => sendCommand("catalog", undefined, { catalogId: id })}
                   disabled={!connected || commandPending}
                 />}
               </div>
             )}
             {room?.file ? (
-              <FilePlayer key={room.file.id} room={room} connected={connected} clockReady={session.clockReady}
+              <AudioPlayer key={room.file.id} room={room} connected={connected} clockReady={session.clockReady}
                 serverNow={serverNow} onTelemetry={onTelemetry} onReadyChange={onReadyChange}
                 onPlaybackSample={onPlaybackSample} />
             ) : room ? (
@@ -513,8 +547,7 @@ function Room({ id }: { id: string }) {
                     disabled={!(room.videoId || room.file) || !active || uploading ||
                       (!!room.file && !room.playing && (localReady !== room.file.id ||
                         session.readyCount < session.participants))}
-                    onClick={() => sendCommand(room.playing ? "pause" : "play", undefined,
-                      room.file && !room.playing ? { startPolicy: "together" } : undefined)}
+                    onClick={() => transport("together")}
                   >
                     <span aria-hidden="true">{room.playing ? "Ⅱ" : "▶"}</span>
                     {room.playing ? "ყველასთვის პაუზა" : "საერთო სტარტი (ყველა ტელეფონი)"}
@@ -524,7 +557,7 @@ function Room({ id }: { id: string }) {
                       className="btn btn-secondary"
                       disabled={!(room.file) || !active || uploading || session.readyCount < 1 ||
                         localReady !== room.file.id}
-                      onClick={() => sendCommand("play", undefined, { startPolicy: "ready" })}
+                      onClick={() => transport("ready")}
                     >
                       მზად ტელეფონებით დაკვრა
                     </button>
@@ -546,7 +579,7 @@ function Room({ id }: { id: string }) {
                       : Math.round(session.rtt) + " ms",
                   ],
                   ["სამიზნე პოზიცია", mediaTime(matched && d.position !== null ? sample.target : target(room, now))],
-                  [room?.file ? "ფაილის პოზიცია" : "YouTube-ის პოზიცია", mediaTime(d.position)],
+                  [room?.file?.stream ? "სტრიმის პოზიცია" : room?.file ? "ფაილის პოზიცია" : "YouTube-ის პოზიცია", mediaTime(d.position)],
                   ["პლეერის მდგომარეობა", names[d.state] ?? d.state],
                   ["პლეერის შეფასებული აცდენა", driftText],
                 ].map(([k, v]) => (
@@ -562,8 +595,11 @@ function Room({ id }: { id: string }) {
                 ცალკე სიდიდეა.
               </p>
               {(room?.file || room?.videoId) && <p className="baseline">{room.file
-                ? "ფაილის დაკვრისას ავტომატური კორექცია ჩართულია"
+                ? "ავტომატური კორექცია ჩართულია"
                 : "YouTube-ზე კორექცია მხოლოდ ხელით სინქრონიზაციისას მუშაობს"}</p>}
+              {room && <Diagnostics room={room} sample={sample} rtt={session.rtt}
+                age={session.sampleAge(sample.localMs)} role={role}
+                playClick={playClick.current} selection={selection.current} />}
             </section>
           </aside>
         </div>

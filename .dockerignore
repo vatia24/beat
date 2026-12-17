@@ -1,0 +1,11 @@
+*
+!package*.json
+!tsconfig.json
+!index.html
+!server/
+!public/
+!src/
+!tools/
+tools/*
+!tools/requirements-probe.txt
+!tools/render-media.mjs

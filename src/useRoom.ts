@@ -4,12 +4,12 @@ import { roomSocketUrl } from './endpoints'
 import type { PlaybackSamplePayload, StoredSample } from './sync-diagnostics'
 
 export type { RoomSnapshot } from './protocol'
-export type RoomAction = 'track' | 'catalog' | 'play' | 'pause' | 'end'
+export type RoomAction = 'track' | 'catalog' | 'stream' | 'play' | 'pause' | 'end'
 export type Role = 'host' | 'guest'
 export type StartPolicy = 'together' | 'ready'
 
 type ServerMessage =
-  | { type: 'welcome'; room: RoomSnapshot; role: Role; participants: number; participantId: string; roster: RosterEntry[] }
+  | { type: 'welcome'; room: RoomSnapshot; role: Role; participants: number; participantId: string; streaming?: boolean; roster: RosterEntry[] }
   | { type: 'state'; room: RoomSnapshot }
   | { type: 'presence'; participants: number; roster: RosterEntry[] }
   | { type: 'readiness'; fileId: string | null; ready: number }
@@ -25,6 +25,7 @@ export interface RosterEntry {
 
 function explainError(code: string) {
   switch (code) {
+    case 'stream_busy': return 'სტრიმის სერვერი დაკავებულია. ცოტა ხანში ხელახლა სცადე.'
     case 'room_not_found': return 'ოთახი ვერ მოიძებნა. სთხოვე მასპინძელს ახალი ბმული.'
     case 'forbidden': return 'ამ ოთახის მართვა მხოლოდ მასპინძელს შეუძლია.'
     case 'stale_version': return 'ოთახის მდგომარეობა შეიცვალა. გადაამოწმე და ხელახლა სცადე.'
@@ -40,6 +41,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
   const [role, setRole] = useState<Role>('guest')
   const [connected, setConnected] = useState(false)
   const [participants, setParticipants] = useState(0)
+  const [streaming, setStreaming] = useState(false)
   const [readyCount, setReadyCount] = useState(0)
   const [participantId, setParticipantId] = useState('')
   const [roster, setRoster] = useState<RosterEntry[]>([])
@@ -56,6 +58,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
   const pending = useRef<{ requestId: string; version: number; timeout: number } | null>(null)
 
   const serverNow = useCallback(() => clock.current.now(performance.now()), [])
+  const sampleAge = useCallback((ms: number) => clock.current.sampleAge(ms), [])
   const reportFileReady = useCallback((fileId: string, ready: boolean) => {
     if (snapshot.current && snapshot.current.file?.id !== fileId) return
     localReady.current = { fileId, ready }
@@ -185,6 +188,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
             acceptSnapshot(message.room)
             canControl.current = message.role === 'host'
             setRole(message.role)
+            setStreaming(!!message.streaming)
             setParticipants(message.participants)
             setParticipantId(message.participantId)
             applyRoster(message.roster)
@@ -336,7 +340,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
     role,
     connected,
     participants,
-    readyCount,
+    streaming, sampleAge, readyCount,
     participantId,
     roster,
     participantSamples,

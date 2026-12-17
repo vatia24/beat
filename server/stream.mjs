@@ -1,0 +1,121 @@
+import { spawn } from 'node:child_process'
+import { resolve, delimiter } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+
+const segmentBytes = 24000 * 4
+const ahead = 40
+const retain = 12
+
+export function youtubePcm(videoId) {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) throw new Error('Invalid video')
+  const options = { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+  const nativeRender = process.env.RENDER === 'true' && !process.env.BEATROOM_DOCKER
+  const env = nativeRender ? {
+    ...process.env,
+    PYTHONPATH: resolve('.media/python'),
+    PATH: resolve('.media/node_modules/.bin') + delimiter + process.env.PATH,
+  } : process.env
+  const source = spawn(process.env.STREAM_PYTHON || (nativeRender ? 'python3' : 'python'), [
+    '-m', 'yt_dlp', '--ignore-config', '--no-cache-dir', '--no-playlist',
+    '--socket-timeout', '10', '--retries', '1', '--extractor-retries', '1',
+    '--match-filters', '!is_live', '-f', 'bestaudio', '-o', '-',
+    'https://www.youtube.com/watch?v=' + videoId
+  ], { ...options, env })
+  const decoder = spawn(process.env.FFMPEG_PATH || 'ffmpeg', [
+    '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'pipe',
+    '-i', 'pipe:0', '-map', '0:a:0', '-ar', '48000', '-ac', '2',
+    '-f', 's16le', 'pipe:1'
+  ], { ...options, stdio: ['pipe', 'pipe', 'ignore'] })
+  function stop() {
+    for (const child of [decoder, source]) {
+      if (child.exitCode === null && !child.killed) child.kill('SIGKILL')
+    }
+  }
+  const exits = [source, decoder].map(child => new Promise(resolve => {
+    child.on('error', () => { stop(); resolve(false) })
+    child.on('close', code => { if (code !== 0) stop(); resolve(code === 0) })
+  }))
+  decoder.stdin.on('error', stop)
+  source.stdout.on('error', stop)
+  source.stdout.pipe(decoder.stdin)
+  return { pcm: decoder.stdout, stop, completed: Promise.all(exits).then(values => values.every(Boolean)) }
+}
+
+export function startStream(worker, position) {
+  const cache = new Map()
+  let index = 0
+  let endFrame = null
+  let failed = false
+  let released = false
+  let progress = Date.now()
+  const watchdog = setInterval(() => {
+    if (Date.now() - progress > 45000) fail()
+  }, 1000).unref()
+  function fail() {
+    failed = true
+    clearInterval(watchdog)
+    worker.stop()
+  }
+  async function produce() {
+    let pending = Buffer.allocUnsafe(segmentBytes)
+    let filled = 0
+    try {
+      for await (const chunk of worker.pcm) {
+        let cursor = 0
+        while (cursor < chunk.length) {
+          while (!released && !failed && index >= Math.floor(position() * 2) + ahead) {
+            progress = Date.now()
+            await delay(100)
+          }
+          if (released || failed) return
+          const copied = chunk.copy(pending, filled, cursor)
+          cursor += copied
+          filled += copied
+          progress = Date.now()
+          if (filled === segmentBytes) {
+            cache.set(index++, pending)
+            cache.delete(index - ahead - retain - 1)
+            pending = Buffer.allocUnsafe(segmentBytes)
+            filled = 0
+          }
+        }
+      }
+      if (released) return
+      if (!await worker.completed || filled % 4 || (!index && !filled)) return fail()
+      endFrame = index * 24000 + filled / 4
+      if (filled) cache.set(index++, pending.subarray(0, filled))
+    } catch {
+      if (!released) fail()
+    } finally {
+      clearInterval(watchdog)
+    }
+  }
+  void produce()
+  return {
+    get failed() { return failed },
+    release() {
+      released = true
+      clearInterval(watchdog)
+      cache.clear()
+      worker.stop()
+    },
+    serve(response, part) {
+      if (part === 'manifest') {
+        response.writeHead(200, { 'Content-Type': 'application/json' })
+        return response.end(JSON.stringify({ sampleRate: 48000, channels: 2, frames: 24000,
+          next: index, endFrame, failed }))
+      }
+      const n = Number(part)
+      const bytes = cache.get(n)
+      if (bytes) {
+        response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length })
+        return response.end(bytes)
+      }
+      if (n < index) response.writeHead(410)
+      else if (failed) response.writeHead(502)
+      else if (endFrame !== null) response.writeHead(416)
+      else response.writeHead(204)
+      response.end()
+    }
+  }
+}

@@ -1,0 +1,267 @@
+import { useEffect, useRef, useState } from 'react'
+import { mediaFileUrl } from './endpoints'
+import type { Telemetry } from './Diagnostics'
+import type { PlaybackSamplePayload } from './sync-diagnostics'
+import type { RoomSnapshot } from './protocol'
+import { DriftController, OutputClock, startPoint } from './file-clock'
+
+interface Props {
+  onPlaybackSample: (sample: PlaybackSamplePayload) => void
+  room: RoomSnapshot
+  serverNow: () => number | null
+  connected: boolean
+  onTelemetry: (data: Telemetry) => void
+  onReadyChange: (id: string, ready: boolean) => void
+}
+
+interface Clip {
+  node: AudioBufferSourceNode
+  when: number
+  until: number
+  offset: number
+  rate: number
+}
+
+function decode(bytes: ArrayBuffer) {
+  if (!bytes.byteLength || bytes.byteLength > 96000 || bytes.byteLength % 4) throw Error('PCM')
+  const pcm = new DataView(bytes)
+  const audio = new AudioBuffer({ numberOfChannels: 2, length: bytes.byteLength / 4, sampleRate: 48000 })
+  for (let ch = 0; ch < 2; ch++) {
+    const out = audio.getChannelData(ch)
+    for (let frame = 0; frame < out.length; frame++)
+      out[frame] = pcm.getInt16(frame * 4 + ch * 2, true) / 32768
+  }
+  return audio
+}
+
+export default function StreamPlayer(props: Props) {
+  const latest = useRef(props)
+  latest.current = props
+  const id = props.room.file!.id
+  const url = mediaFileUrl(props.room.id, id)
+  const [view, setView] = useState({ state: 'LOADING', seconds: 0, enabled: false })
+  const actions = useRef<{ enable(): void; reset(): void; tick(): void } | null>(null)
+
+  useEffect(() => {
+    const abort = new AbortController()
+    const buffers = new Map<number, AudioBuffer>()
+    const pending = new Set<number>()
+    let context: AudioContext | undefined
+    let clock = new OutputClock()
+    let controller = new DriftController()
+    let clips: Clip[] = []
+    let rate = 1
+    let version = -1
+    let nextIndex = 0
+    let available = 0
+    let duration = Infinity
+    let failed = false
+    let syncing = false
+    let manifestAt = -Infinity
+    let lastResponse = performance.now()
+    let lastReport = -Infinity
+    let lastShared = -Infinity
+    let lastState = ''
+    let ready = false
+    let underruns = 0
+    let resyncCount = 0
+    let scheduledAt: number | null = null
+    let estimatedOutputAt: number | null = null
+
+    function stop() {
+      for (const clip of clips) {
+        clip.node.stop()
+        clip.node.disconnect()
+      }
+      clips = []
+      controller = new DriftController()
+      rate = 1
+    }
+
+    async function fetchPart(part: string) {
+      const timeout = new AbortController()
+      const cancel = () => timeout.abort()
+      abort.signal.addEventListener('abort', cancel)
+      const timer = window.setTimeout(cancel, 8000)
+      try {
+        const response = await fetch(url + '/' + part, { signal: timeout.signal })
+        if (response.status === 404) failed = true
+        if (response.status !== 200) return
+        if (part === 'manifest') {
+          const info = await response.json()
+          available = info.next
+          if (info.failed) failed = true
+          if (info.endFrame !== null) duration = info.endFrame / 48000
+        } else {
+          const buffer = decode(await response.arrayBuffer())
+          if (!abort.signal.aborted) buffers.set(Number(part), buffer)
+        }
+        lastResponse = performance.now()
+      } catch {
+        // A transient network error leaves the missing part eligible for retry.
+      } finally {
+        clearTimeout(timer)
+        abort.signal.removeEventListener('abort', cancel)
+      }
+    }
+
+    function fill(index: number, now: number) {
+      if (!syncing && duration === Infinity && now - manifestAt >= (available ? 900 : 250)) {
+        syncing = true
+        manifestAt = now
+        void fetchPart('manifest').finally(() => { syncing = false })
+      }
+      for (const key of buffers.keys()) if (key < index - 3 || key > index + 26) buffers.delete(key)
+      for (let i = index; i < Math.min(available, index + 25) && pending.size < 5; i++) {
+        if (buffers.has(i) || pending.has(i)) continue
+        pending.add(i)
+        void fetchPart(String(i)).finally(() => pending.delete(i))
+      }
+      let end = index
+      while (buffers.has(end)) end++
+      return Math.min(duration, end / 2)
+    }
+
+    function tick() {
+      if (abort.signal.aborted) return
+      const { room, connected, serverNow, onTelemetry, onReadyChange } = latest.current
+      const now = performance.now()
+      const server = connected ? serverNow() : null
+      const enabled = context?.state === 'running'
+      if (version !== room.version) {
+        stop()
+        version = room.version
+        scheduledAt = estimatedOutputAt = null
+      }
+      const output = enabled && context ? clock.read(context, now) : 0
+      const current = clips.find(c => c.when <= output && c.until > output)
+      const position = current ? current.offset + (output - current.when) * current.rate : null
+      const target = room.anchorMediaSec + (room.playing && server !== null
+        ? Math.max(0, (server - room.anchorServerMs) / 1000) : 0)
+      const cursor = position ?? (server === null && clips.length ? clips[0].offset : target)
+      const end = failed ? cursor : fill(Math.floor(cursor * 2), now)
+      const seconds = Math.max(0, end - cursor)
+      const enough = seconds >= 5 || (end >= duration && seconds > 0)
+      const canPlay = enabled && !document.hidden && !failed && server !== null && (enough || !!clips.length)
+      if (ready !== canPlay) {
+        ready = canPlay
+        onReadyChange(id, ready)
+      }
+      function report(state: string, value: number | null = null) {
+        if (lastState === state && now - lastReport < 240) return
+        if (state !== lastState || now - lastShared >= 1000) {
+          lastShared = now
+          latest.current.onPlaybackSample({
+            fileId: id, version, serverMs: server, mediaSec: value, playbackRate: current?.rate ?? rate,
+            state, clockFresh: server !== null, timingMethod: clock.method, manualOffsetMs: 0,
+            startReady: canPlay, waitFor: canPlay ? null : !enabled ? 'audio' : server === null ? 'clock' : 'decode',
+          })
+        }
+        lastState = state
+        lastReport = now
+        setView({ state, seconds, enabled })
+        onTelemetry({ state, position: value, rate: current?.rate ?? rate, bufferAhead: seconds,
+          scheduledAt, estimatedOutputAt, underruns, resyncCount,
+          outputSource: enabled ? (clock.usingTimestamp ? 'getOutputTimestamp' : 'latencyFallback') : undefined })
+      }
+      if (failed) { stop(); return report('ERROR') }
+      if (!enabled || document.hidden || !context) {
+        stop()
+        return report(document.hidden ? 'HIDDEN' : 'LOCKED')
+      }
+      if (!room.playing) {
+        if (!enough && now - lastResponse > 10000) return report('RETRYING')
+        return report(enough ? 'READY' : 'BUFFERING', room.anchorMediaSec)
+      }
+      if (clips.length && output >= clips[clips.length - 1].until) {
+        stop()
+        if (nextIndex / 2 >= duration) return report('ENDED', duration)
+        underruns++
+      }
+      while (clips.length && clips[0].until <= output) clips.shift()!.node.disconnect()
+      if (!clips.length && target >= duration) return report('ENDED', duration)
+      let when = clips.at(-1)?.until ?? 0
+      let offset = nextIndex / 2
+      if (!clips.length) {
+        if (server === null) return report('WAITING')
+        if (!enough) return report(now - lastResponse > 10000 ? 'RETRYING' : 'BUFFERING')
+        const start = startPoint(room.anchorServerMs, room.anchorMediaSec, server, output, context.currentTime)
+        when = start.when
+        offset = start.offset
+        nextIndex = Math.floor(offset * 2)
+        if (offset >= duration) return report('ENDED', duration)
+        if (scheduledAt === null) {
+          scheduledAt = now
+          estimatedOutputAt = now + (when - output) * 1000
+        }
+      } else if (position !== null && server !== null) {
+        const change = controller.update(target - position, now)
+        if (change?.restart) { reset(); return }
+        if (change) rate = change.rate
+      }
+      // Each boundary is the preceding node's end on the AudioContext timeline.
+      // The timer only refills the scheduling horizon.
+      while (when < context.currentTime + 2 && offset < duration) {
+        const buffer = buffers.get(nextIndex)
+        if (!buffer || when < context.currentTime) break
+        const skip = Math.max(0, offset - nextIndex / 2)
+        const node = context.createBufferSource()
+        node.buffer = buffer
+        node.playbackRate.value = rate
+        node.connect(context.destination)
+        node.start(when, skip)
+        const until = when + (buffer.duration - skip) / rate
+        clips.push({ node, when, until, offset, rate })
+        when = until
+        offset = ++nextIndex / 2
+      }
+      if (position === null) return report('SCHEDULED')
+      report('PLAYING', position)
+    }
+
+    function reset() {
+      stop()
+      resyncCount++
+      tick()
+    }
+    function enable() {
+      if (!context) {
+        context = new AudioContext({ latencyHint: 'interactive' })
+        context.onstatechange = () => {
+          if (context?.state !== 'running') { stop(); clock = new OutputClock() }
+          tick()
+        }
+      }
+      void context.resume().then(tick, tick)
+    }
+    actions.current = { enable, reset, tick }
+    const timer = window.setInterval(tick, 80)
+    document.addEventListener('visibilitychange', tick)
+    tick()
+    return () => {
+      clearInterval(timer)
+      abort.abort()
+      actions.current = null
+      document.removeEventListener('visibilitychange', tick)
+      stop()
+      if (ready) latest.current.onReadyChange(id, false)
+      if (context) { context.onstatechange = null; void context.close() }
+    }
+  }, [url, id])
+  useEffect(() => { actions.current?.tick() }, [props.room.version, props.connected])
+
+  return <section className="panel player-panel">
+    <h2 className="panel-title">YouTube · აუდიოსტრიმი</h2>
+    <p className="status-note">ბუფერშია {view.seconds.toFixed(1)} წმ · სტარტისთვის საჭიროა 5 წმ</p>
+    <progress style={{ width: '100%', accentColor: '#20734c' }} max={5} value={Math.min(view.seconds, 5)} />
+    {view.state === 'ERROR' ? <p role="alert" className="error">სტრიმი შეწყდა. მასპინძელმა თავიდან შეარჩიოს ვიდეო ან გამოიყენოს YouTube პლეერი.</p> :
+      <div className="player-controls">
+        {!view.enabled && <button className="btn btn-primary" onClick={() => actions.current?.enable()}>ხმის ჩართვა ამ ტელეფონზე</button>}
+        <button className="btn btn-secondary" disabled={!props.room.playing || !view.enabled || !props.connected}
+          onClick={() => actions.current?.reset()}>ხელახლა სინქრონიზაცია</button>
+      </div>}
+    <p className="status-note" role="status">{view.state === 'READY' ? 'მზადაა საერთო სტარტისთვის' :
+      view.state === 'PLAYING' ? 'უკრავს ამ ტელეფონზე' : view.state === 'SCHEDULED' ? 'სტარტი დანიშნულია' :
+      view.state === 'RETRYING' ? 'კავშირი შეფერხდა. ხელახლა ვცდილობთ…' : ''}</p>
+  </section>
+}

@@ -1,4 +1,5 @@
 export interface AudioFileInfo {
+  stream?: boolean
   id: string
   name: string
   mime: string
@@ -77,6 +78,10 @@ export class SessionClock {
     const estimate = localMs + this.model.offsetMs + this.model.drift * (localMs - this.model.localMs)
     this.lastEstimate = Math.max(estimate, this.lastEstimate)
     return this.lastEstimate
+  }
+
+  sampleAge(localMs: number) {
+    return Number.isFinite(this.lastReplyAt) ? Math.max(0, localMs - this.lastReplyAt) : null
   }
 
   reset() {

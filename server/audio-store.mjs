@@ -87,7 +87,7 @@ export function createAudioStore(budgetBytes = defaultAudioBudget) {
 
   async function receive(request) {
     const declaredType = (request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-    if (declaredType && declaredType !== 'application/octet-stream' && !declaredType.startsWith('audio/')) {
+    if (declaredType && declaredType !== 'application/octet-stream' && !/^audio\/[a-z0-9.+_-]+$/.test(declaredType)) {
       throw new AudioRequestError(415, 'unsupported_audio');
     }
     // Fixed-size reservation, also for chunked uploads. No array of chunks or

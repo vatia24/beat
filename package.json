@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build",
+    "postbuild": "node tools/render-media.mjs",
     "start": "node server/index.mjs",
     "test": "node --test"
   },

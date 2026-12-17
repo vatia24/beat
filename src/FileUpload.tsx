@@ -13,7 +13,8 @@ const errors: Record<number, string> = {
   503: "სერვერის დროებითი საცავი დაკავებულია. მოგვიანებით სცადე ან აირჩიე პატარა ფაილი.",
 };
 
-export default function FileUpload({ room, token, disabled, busy, setBusy }: {
+export default function FileUpload({ room, token, disabled, busy, setBusy, onStart }: {
+  onStart: () => void;
   room: RoomSnapshot;
   token: string;
   disabled: boolean;
@@ -34,6 +35,7 @@ export default function FileUpload({ room, token, disabled, busy, setBusy }: {
       return;
     }
     const controller = new AbortController();
+    onStart();
     request.current = controller;
     setBusy(true);
     setError("");

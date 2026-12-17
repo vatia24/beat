@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AudioRequestError, createAudioStore } from './audio-store.mjs';
 import { loadCatalog } from './catalog.mjs';
+import { startStream, youtubePcm } from './stream.mjs';
 
 const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
 const roomRoute = /^\/r\/[a-f0-9]{12}\/?$/;
@@ -116,6 +117,7 @@ export function createBeatroomServer({
   publicOrigin = process.env.PUBLIC_ORIGIN,
   audioBudgetBytes,
   catalogDirectory = process.env.AUDIO_CATALOG_DIR,
+  streamProvider = process.env.ENABLE_YOUTUBE_STREAM === '1' ? youtubePcm : null,
 } = {}) {
   const rooms = new Map();
   const searchRequests = new Map();
@@ -126,6 +128,7 @@ export function createBeatroomServer({
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8192, perMessageDeflate: false });
 
   function releaseAudio(room) {
+    clearTimeout(room.streamExpiry);
     room.audio?.release();
     room.audio = null;
     room.readyMembers.clear();
@@ -155,7 +158,7 @@ export function createBeatroomServer({
   const timingMethods = new Set(['timestamp', 'latency', 'unavailable']);
   const sampleStates = new Set([
     'LOADING', 'DECODING', 'LOCKED', 'INTERRUPTED', 'WAITING', 'READY', 'PAUSED',
-    'SCHEDULED', 'PLAYING', 'ENDED', 'ERROR',
+    'SCHEDULED', 'PLAYING', 'ENDED', 'ERROR', 'BUFFERING', 'HIDDEN', 'RETRYING',
   ]);
 
   function validPlaybackSample(room, msg) {
@@ -248,6 +251,13 @@ export function createBeatroomServer({
         rooms.set(id, { state, hostToken, members: new Set(), readyMembers: new Set(), audio: null, seen: new Set(), emptySince: created, sockets: new Map() });
         return respond(response, 201, { roomId: id, hostToken });
       }
+      const segment = /^\/api\/rooms\/([a-f0-9]{12})\/audio\/([a-f0-9]{32})\/(manifest|\d{1,8})$/.exec(pathname);
+      if (segment) {
+        if (!allowApi(request, response, origin, ['GET'], 'Content-Type')) return;
+        const room = rooms.get(segment[1]);
+        if (!room?.state.file?.stream || room.state.file.id !== segment[2]) return respond(response, 404, { error: 'expired' });
+        return room.audio.serve(response, segment[3]);
+      }
       const audioMatch = pathname.match(audioRoute);
       if (audioMatch) {
         const [, roomId, fileId] = audioMatch;
@@ -255,7 +265,7 @@ export function createBeatroomServer({
         const room = rooms.get(roomId);
         if (!room) return respond(response, 404, { error: 'room_not_found' });
         if (fileId) {
-          if (room.state.file?.id !== fileId) return respond(response, 404, { error: 'file_not_found' });
+          if (room.state.file?.id !== fileId || room.state.file.stream) return respond(response, 404, { error: 'file_not_found' });
           return room.audio.serve(request, response);
         }
         const bearer = /^Bearer ([A-Za-z0-9_-]+)$/i.exec(request.headers.authorization ?? '');
@@ -346,9 +356,10 @@ export function createBeatroomServer({
         role = hostMatches(room.hostToken, msg.hostToken) ? 'host' : 'guest';
         clearTimeout(joinTimeout);
         room.members.add(socket);
+        clearTimeout(room.streamExpiry);
         room.sockets.set(socket, { participantId: socket.participantId, role });
         send(socket, {
-          type: 'welcome',
+          type: 'welcome', streaming: !!streamProvider,
           room: room.state,
           role,
           participants: room.members.size,
@@ -405,6 +416,21 @@ export function createBeatroomServer({
         room.audio = selected;
         room.state = { ...state, videoId: null, file: selected.file, playing: false,
           anchorMediaSec: 0, anchorServerMs: received };
+      } else if (action === 'stream') {
+        if (!streamProvider || typeof videoId !== 'string' || !videoIdPattern.test(videoId))
+          return fail('invalid_video', 'Invalid stream', requestId);
+        if (received - (room.lastStream ?? -Infinity) < 3000 ||
+            [...rooms.values()].some(other => other !== room && other.state.file?.stream && !other.audio.failed))
+          return fail('stream_busy', 'Stream busy', requestId);
+        room.lastStream = received;
+        releaseAudio(room);
+        const file = { id: randomBytes(16).toString('hex'), stream: true, name: 'YouTube · ' + videoId, mime: 'audio/pcm', size: 0 };
+        room.state = { ...state, file, videoId: null, playing: false, anchorServerMs: received, anchorMediaSec: 0 };
+        const owner = room;
+        room.audio = startStream(streamProvider(videoId), () => {
+          const s = owner.state;
+          return s.anchorMediaSec + (s.playing ? Math.max(0, now() - s.anchorServerMs) / 1000 : 0);
+        });
       } else if (action === 'track') {
         if (typeof videoId !== 'string' || !videoIdPattern.test(videoId)) {
           return fail('invalid_video', 'ვიდეოს იდენტიფიკატორი არასწორია.', requestId);
@@ -412,7 +438,8 @@ export function createBeatroomServer({
         releaseAudio(room);
         room.state = { ...state, videoId, file: null, playing: false, anchorMediaSec: 0, anchorServerMs: received };
       } else if (action === 'end' && state.file && state.playing) {
-        room.state = { ...state, playing: false, anchorMediaSec: 0, anchorServerMs: received };
+        if (state.file.stream) releaseAudio(room);
+        room.state = { ...state, file: state.file.stream ? null : state.file, playing: false, anchorMediaSec: 0, anchorServerMs: received };
       } else if (action === 'play' || action === 'pause') {
         if (!state.videoId && !state.file) return fail('no_track', 'ჯერ აირჩიე ტრეკი.', requestId);
         const playing = action === 'play';
@@ -427,8 +454,10 @@ export function createBeatroomServer({
           }
         }
         const elapsed = state.playing ? Math.max(0, received - state.anchorServerMs) / 1000 : 0;
+        const buffered = state.file?.stream && room.readyMembers.size === room.members.size;
+        const lead = buffered ? Math.min(800, startLeadMs) : startLeadMs;
         room.state = { ...state, playing, anchorMediaSec: state.anchorMediaSec + elapsed,
-          anchorServerMs: received + (playing ? startLeadMs : 0) };
+          anchorServerMs: received + (playing ? lead : 0) };
       } else {
         return fail('invalid_command', 'უცნობი ბრძანებაა.', requestId);
       }
@@ -445,7 +474,14 @@ export function createBeatroomServer({
       const meta = room.sockets.get(socket);
       room.sockets.delete(socket);
       room.members.delete(socket);
-      if (!room.members.size) room.emptySince = now();
+      if (!room.members.size) {
+        room.emptySince = now();
+        if (room.state.file?.stream) room.streamExpiry = setTimeout(() => {
+          if (room.members.size || !room.state.file?.stream) return;
+          releaseAudio(room);
+          room.state = { ...room.state, file: null, playing: false, anchorMediaSec: 0, version: room.state.version + 1 };
+        }, 30000).unref();
+      }
       broadcast(room, { type: 'presence', participants: room.members.size, roster: roster(room) });
       if (meta) sendHosts(room, { type: 'participantGone', participantId: meta.participantId });
       if (room.readyMembers.delete(socket) && room.state.file) broadcast(room, readiness(room));

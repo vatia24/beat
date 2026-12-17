@@ -369,3 +369,31 @@ test('streams distinguish cooldown, capacity, vacant rooms and paused release', 
   d.send(cmd);
   assert.equal((await d.take('state', 'error')).type, 'state');
 });
+
+test('only host edits the shared queue and selecting a track consumes one entry', {timeout:6000}, async t=>{
+  const {room}=await setup(t,{directProvider(){
+    const pcm=new PassThrough();
+    return {pcm,completed:Promise.resolve(true),stop(){pcm.destroy();}};
+  }});
+  const {join}=await room();
+  const a=await join(true), b=await join();
+  const song={id:'sample:215753',title:'House in My Head',artist:'Josh Woodward'};
+  const add={type:'queue',op:'add',tracks:[song,song]};
+  b.send(add);
+  assert.equal((await b.take('error')).code,'forbidden');
+  a.send(add);
+  const list=(await b.take('queue')).queue;
+  assert.equal(list.length,2);
+  const late=await join();
+  assert.deepEqual(late.welcome.queue,list);
+  a.send({type:'queue',op:'up',key:list[1].key});
+  assert.equal((await b.take('queue')).queue[0].key,list[1].key);
+  a.send({type:'command',action:'https',musicId:song.id,queueKey:list[1].key,version:0,requestId:'play'});
+  assert.deepEqual((await b.take('queue')).queue,[list[0]]);
+  const state=(await b.take('state')).room;
+  assert.equal(state.version,1);
+  assert.equal(state.file.music.title,song.title);
+  assert.equal(state.file.music.url,undefined);
+  a.send({type:'queue',op:'remove',key:list[0].key});
+  assert.deepEqual((await b.take('queue')).queue,[]);
+});

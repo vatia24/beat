@@ -1,0 +1,119 @@
+import { useEffect, useState } from 'react'
+import { musicUrl } from './endpoints'
+import type { QueueItem, Song } from './protocol'
+import type { useRoom } from './useRoom'
+
+type Playlist = {name:string; songs:Song[]}
+type Session = ReturnType<typeof useRoom>
+const storage = 'beatroom:playlists:1'
+
+function readLists(): Playlist[] {
+  try {
+    const value = JSON.parse(localStorage.getItem(storage) || '[]')
+    return Array.isArray(value) ? value.filter(l=>l?.name && Array.isArray(l.songs)) : []
+  } catch { return [] }
+}
+
+export function Credit({song}:{song:Song}) {
+  return <div className="credit">
+    <strong>{song.title}</strong>
+    <small>{song.artist && song.artist+' · '}
+      {song.link ? <a href={song.link} target="_blank" rel="noreferrer">{song.source} ↗</a> : song.source}
+      {song.license && <> · <a href={song.license} target="_blank" rel="noreferrer">
+        {song.license.includes('/zero/') ? 'CC0' : 'CC BY'} · Opus</a></>}
+      {!!song.seconds && ' · '+Math.floor(song.seconds/60)+':'+String(song.seconds%60).padStart(2,'0')}
+    </small>
+  </div>
+}
+
+export function Queue({session, play, busy}:{session:Session;play:(t:QueueItem)=>void;busy:boolean}) {
+  const {queue,editQueue,role} = session
+  if (!queue.length) return null
+  const host = role==='host'
+  return <section className="panel library">
+    <div className="music-row"><strong>რიგი · {queue.length}</strong>
+      {host && <><button disabled={busy} onClick={()=>play(queue[0])}>შემდეგი ▶</button>
+        <button disabled={busy} onClick={()=>editQueue('clear')}>გასუფთავება</button></>}
+    </div>
+    <ol className="songs">{queue.map((t,i)=><li key={t.key} className="music-row">
+      <div className="credit">{i+1}. {t.title}<small>{t.artist}</small></div>
+      {host && <>{i>0 && <button disabled={busy} aria-label={'აწევა '+t.title} onClick={()=>editQueue('up',t.key)}>↑</button>}
+        <button disabled={busy} aria-label={'ამოღება '+t.title} onClick={()=>editQueue('remove',t.key)}>×</button></>}
+    </li>)}</ol>
+  </section>
+}
+
+export default function Library({session,play,busy}:{session:Session;play:(t:Song)=>void;busy:boolean}) {
+  const [lists,setLists] = useState(readLists)
+  const [idx,select] = useState(0)
+  const [name,setName] = useState('')
+  const [notice,notify] = useState('')
+  const [tab,setTab] = useState<'search'|'lists'>('search')
+  const [term,setTerm] = useState('')
+  const [query,submit] = useState({q:''})
+  const [results,setResults] = useState<Song[]>([])
+  const [status,setStatus] = useState('')
+  const list = lists[idx]
+  useEffect(()=>{
+    const cancel = new AbortController()
+    setStatus('ვეძებ…')
+    setResults([])
+    fetch(musicUrl(query.q),{signal:cancel.signal}).then(async r=>{
+      if (!r.ok) throw Error()
+      const data = await r.json()
+      if (cancel.signal.aborted) return
+      setResults(data.results)
+      setStatus([query.q ? (data.results.length ? 'ოთახში დაკვრა · '+data.results.filter((s:Song)=>s.playable).length : 'ვერ მოიძებნა') : 'სცადე ეს ტრეკები',
+        data.failed.length ? 'დროებით მიუწვდომელია '+data.failed.join(', ') : ''].filter(Boolean).join(' · '))
+    }).catch(()=>{if (!cancel.signal.aborted) setStatus('ძიება ვერ მოხერხდა. ხელახლა სცადე.')})
+    return ()=>cancel.abort()
+  },[query])
+  function save(next:Playlist[]) {
+    try { localStorage.setItem(storage,JSON.stringify(next)); setLists(next); notify(''); return true }
+    catch { notify('შენახვა ვერ მოხერხდა. შეამოწმე ბრაუზერის საცავი.'); return false }
+  }
+  function change(songs:Song[]) {
+    return save(lists.map((l,i)=>i===idx ? {...l,songs} : l))
+  }
+  const songs = tab==='search' ? results : list?.songs || []
+  return <div className="library">
+    <div className="music-row">
+      <button aria-pressed={tab==='search'} onClick={()=>setTab('search')}>ძიება</button>
+      <button aria-pressed={tab==='lists'} onClick={()=>setTab('lists')}>ფლეილისტები · {lists.length}</button>
+    </div>
+    {tab==='search' ? <form className="music-row" onSubmit={e=>{e.preventDefault();submit({q:term.trim()})}}>
+      <input type="search" maxLength={80} value={term} onChange={e=>setTerm(e.target.value)} placeholder="სიმღერა ან არტისტი" aria-label="სიმღერა ან არტისტი"/>
+      <button type="submit">მოძებნა</button>
+    </form> : <>
+      <form className="music-row" onSubmit={e=>{
+        e.preventDefault()
+        if (!name.trim() || lists.some(l=>l.name===name.trim())) return notify('აირჩიე განსხვავებული სახელი.')
+        if (save([...lists,{name:name.trim(),songs:[]}])) {select(lists.length);setName('')}
+      }}>
+        <input required maxLength={60} placeholder="ახალი ფლეილისტი" aria-label="ახალი ფლეილისტი" value={name} onChange={e=>setName(e.target.value)}/>
+        <button>შექმნა</button>
+      </form>
+      <small>ფლეილისტები ამ ბრაუზერში ინახება.</small>
+    </>}
+    {list && <div className="music-row">
+      <select aria-label="ფლეილისტი" value={idx} onChange={e=>select(Number(e.target.value))}>
+        {lists.map((l,i)=><option key={l.name} value={i}>{l.name} ({l.songs.length})</option>)}
+      </select>
+      {tab==='lists' && <><button disabled={busy || !songs.length} onClick={()=>session.editQueue('add',undefined,songs)}>ყველა რიგში</button>
+        <button onClick={()=>{if (confirm('წავშალო „'+list.name+'“?') && save(lists.filter((_,i)=>idx!==i))) select(0)}}>წაშლა</button></>}
+    </div>}
+    {notice && <small role="alert">{notice}</small>}
+    <small role="status">{tab==='search' ? status : !songs.length ? 'ძიებიდან დაამატე ტრეკები ფლეილისტში.' : ''}</small>
+    <ul className="songs">{songs.map((s,i)=><li key={s.id}>
+      <Credit song={s}/>
+      {s.playable ? <div className="music-row">
+        <button disabled={busy} onClick={()=>play(s)}>▶ დაკვრა</button>
+        <button disabled={busy} onClick={()=>session.editQueue('add',undefined,[s])}>+ რიგში</button>
+        {tab==='lists' ? <button onClick={()=>change(songs.filter((_,j)=>i!==j))}>ამოღება</button> :
+          list ? <button disabled={list.songs.some(t=>t.id===s.id)} onClick={()=>change([...list.songs,s])}>
+            {list.songs.some(t=>t.id===s.id) ? '✓ შენახულია' : '+ ფლეილისტში'}</button>
+          : <button onClick={()=>setTab('lists')}>შექმენი ფლეილისტი</button>}
+      </div> : <small>მხოლოდ წყაროს გვერდზე</small>}
+    </li>)}</ul>
+  </div>
+}

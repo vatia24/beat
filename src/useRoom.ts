@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { SessionClock, type RoomSnapshot } from './protocol'
+import { SessionClock, type RoomSnapshot, type QueueItem, type Song } from './protocol'
 import { roomSocketUrl } from './endpoints'
 import type { PlaybackSamplePayload, StoredSample } from './sync-diagnostics'
 
@@ -9,7 +9,8 @@ export type Role = 'host' | 'guest'
 export type StartPolicy = 'together' | 'ready'
 
 type ServerMessage =
-  | { type: 'welcome'; room: RoomSnapshot; role: Role; participants: number; participantId: string; streaming?: boolean; roster: RosterEntry[] }
+  | { type: 'queue'; queue: QueueItem[] }
+  | { type: 'welcome'; queue?: QueueItem[]; room: RoomSnapshot; role: Role; participants: number; participantId: string; streaming?: boolean; roster: RosterEntry[] }
   | { type: 'state'; room: RoomSnapshot }
   | { type: 'presence'; participants: number; roster: RosterEntry[] }
   | { type: 'readiness'; fileId: string | null; ready: number }
@@ -25,6 +26,8 @@ export interface RosterEntry {
 
 function explainError(code: string) {
   switch (code) {
+    case 'music_unavailable': return 'ტრეკი აღარ არის ხელმისაწვდომი. განაახლე ძიება.'
+    case 'bad_queue': return 'რიგში მაქსიმუმ 60 ტრეკს დაამატებ.'
     case 'invalid_audio_url': return 'ჩასვი აუდიოფაილის პირდაპირი საჯარო HTTPS ბმული.'
     case 'stream_cooldown': return 'ბმულის შეცვლამდე დაელოდე 3 წამს და ისევ სცადე.'
     case 'stream_busy': return 'ორივე სტრიმი დაკავებულია. ძველ ოთახში დაასრულე სტრიმი ან მოგვიანებით სცადე.'
@@ -52,6 +55,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
   const [rtt, setRtt] = useState<number | null>(null)
   const [clockReady, setClockReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [queue,setQueue] = useState<QueueItem[]>([])
   const [commandPending, setCommandPending] = useState(false)
   const clock = useRef(new SessionClock())
   const socket = useRef<WebSocket | null>(null)
@@ -185,7 +189,9 @@ export function useRoom(roomId: string, hostToken: string | null) {
         let message: ServerMessage
         try { message = JSON.parse(event.data) as ServerMessage } catch { return }
         switch (message.type) {
+          case 'queue': setQueue(message.queue); break
           case 'welcome':
+            setQueue(message.queue || [])
             attempts = 0
             acceptSnapshot(message.room)
             canControl.current = message.role === 'host'
@@ -312,7 +318,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
     }
   }, [roomId, hostToken, clearCommand])
 
-  const sendCommand = useCallback((action: RoomAction, videoId?: string, options?: { startPolicy?: StartPolicy; version?: number; catalogId?: string; audioUrl?: string }) => {
+  const sendCommand = useCallback((action: RoomAction, videoId?: string, options?: { startPolicy?: StartPolicy; version?: number; catalogId?: string; audioUrl?: string; musicId?: string; queueKey?: string }) => {
     const ws = socket.current
     const state = snapshot.current
     if (!ws || ws.readyState !== WebSocket.OPEN || !state || !canControl.current || pending.current) return false
@@ -328,6 +334,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
     ws.send(JSON.stringify({
       type: 'command',
       action,
+      musicId: options?.musicId, queueKey: options?.queueKey,
       videoId,
       ...(action === 'https' ? { audioUrl: options?.audioUrl } : {}),
       ...(action === 'catalog' ? { catalogId: options?.catalogId } : {}),
@@ -338,7 +345,19 @@ export function useRoom(roomId: string, hostToken: string | null) {
     return true
   }, [clearCommand])
 
+  function editQueue(op: 'add'|'clear'|'remove'|'up', key?: string, songs: Song[] = []) {
+    const ws = socket.current
+    if (ws?.readyState !== WebSocket.OPEN || !canControl.current) return
+    if (op === 'add' && queue.length + songs.length > 60) return setError(explainError('bad_queue'))
+    setError(null)
+    if (op !== 'add') ws.send(JSON.stringify({type:'queue',op,key}))
+    for (let i=0; i<songs.length; i+=5) {
+      const tracks = songs.slice(i,i+5).map(({id,title,artist})=>({id,title,artist}))
+      ws.send(JSON.stringify({type:'queue',op,tracks}))
+    }
+  }
   return {
+    queue, editQueue,
     room,
     role,
     connected,

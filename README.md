@@ -119,3 +119,11 @@ Set `AUDIO_CATALOG_DIR` on the Node room server to an absolute directory on pers
 
 The `youtubeId` field is optional. It links the supplied recording to a YouTube URL for host confirmation. The audio is served from `Sample.wav`, never fetched from YouTube. Catalog files must be MP3, WAV, or M4A and at most 32 MiB each. Keep the catalog directory mounted on persistent storage in production. Configure `YOUTUBE_API_KEY` on the room server to enable YouTube text search. YouTube URLs still work without that key.
 
+
+## მუსიკა, რიგი და ფლეილისტები
+
+ჰოსტმა გახსნას **მუსიკა**, მოძებნოს ტრეკი და დააჭიროს **დაკვრა**. სტუმარი ერთხელ რთავს ხმას. ჰოსტის მზადყოფნის შემდეგ აპი სხვა მონაწილეებს 3.5 წამამდე ელოდება. დაგვიანებული კლიენტი მიმდინარე პოზიციას უერთდება.
+
+- Openverse (CC BY, CC0), Audius და ადგილობრივი AUDIO_CATALOG_DIR იძებნება დამატებითი გასაღების გარეშე. საწყისი სამი Jamendo ტრეკი წინასწარ შერჩეული მაგალითია. Jamendo-ს პირდაპირი API-სთვის დაამატე JAMENDO_CLIENT_ID სერვერზე. YouTube-ის ძიება რჩება ცალკე ჩანართში YOUTUBE_API_KEY-ით.
+- მხოლოდ ბმულის მქონე ჩანაწერი იხსნება წყაროს გვერდზე. ლიცენზიის ფილტრი მეტამონაცემებს ეყრდნობა. საჯარო გამოყენებამდე გადაამოწმე უფლებები, ატრიბუცია და თითოეული პროვაიდერის პირობები.
+- ფლეილისტები ინახება ამ ბრაუზერის localStorage-ში. მონიშნე სია, ძიებიდან დაამატე ტრეკები, შემდეგ აირჩიე **ყველა რიგში** და **შემდეგი**. რიგი საერთოა, მაქსიმუმ 60 ჩანაწერი. მართავს ჰოსტი. ტრეკის დასრულებისას ღია ჰოსტის გვერდი ითხოვს შემდეგს. გადასვლას სჭირდება ახალი ბუფერი. სერვერის გადატვირთვა ოთახის რიგს წაშლის.

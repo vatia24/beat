@@ -10,6 +10,10 @@ import QRCode from "qrcode";
 import "@fontsource-variable/noto-sans-georgian";
 import "@fontsource/barlow-condensed/latin-700.css";
 import "./style.css";
+import Library, { Credit, Queue } from './Library'
+import { roomAudio, closeRoomAudio } from './roomAudio'
+import { musicUrl } from './endpoints'
+import type { Song, QueueItem } from './protocol'
 import YouTubePanel from "./YouTubePanel";
 import FilePlayer from "./FilePlayer";
 import HostSyncPanel from "./HostSyncPanel";
@@ -387,7 +391,7 @@ function Room({ id }: { id: string }) {
     target: number | null;
   }>({ v: -1, localMs: 0, serverMs: null, data: { position: null, state: "WAITING" }, target: null });
   const [now, setNow] = useState<number | null>(null);
-  const [source, setSource] = useState<"file" | "youtube" | "stream" | "https" | null>(null);
+  const [source, setSource] = useState<"music" | "file" | "youtube" | "stream" | "https" | null>(null);
   const [uploading, setUploading] = useState(false);
   const [localReady, setLocalReady] = useState<string | null>(null);
   const onReadyChange = useCallback((fileId: string, ready: boolean) => {
@@ -410,10 +414,43 @@ function Room({ id }: { id: string }) {
     return () => clearInterval(timer);
   }, [serverNow]);
   const isHost = role === "host";
-  const sourceTab = source ?? (room?.file?.direct ? "https" : room?.file?.stream ? "stream" : room?.videoId ? "youtube" : "file");
+  const sourceTab = source ?? (room?.file?.music ? "music" : room?.file?.direct ? "https" : room?.file?.stream ? "stream" : room?.videoId ? "youtube" : room?.file ? "file" : "music");
   const AudioPlayer = room?.file?.stream ? StreamPlayer : FilePlayer;
   const waiting = room?.playing && now !== null && now < room.anchorServerMs;
   const active = connected && session.clockReady && !commandPending;
+  const [resolving, setResolving] = useState(false)
+  const [musicError, setMusicError] = useState('')
+  const [auto, setAuto] = useState<number | null>(null)
+  useEffect(()=>()=>closeRoomAudio(),[id])
+  async function playMusic(song: Song | QueueItem) {
+    if (!room || resolving || !connected || commandPending) return
+    setResolving(true)
+    setMusicError('')
+    try {
+      void roomAudio().resume().catch(()=>{})
+      const r = await fetch(musicUrl('',song.id),{signal:AbortSignal.timeout(8000)})
+      if (!r.ok) throw Error()
+      const {track} = await r.json()
+      if (!track?.playable || latest.current.room?.version !== room.version) throw Error()
+      if (!sendCommand(track.catalogId ? 'catalog' : 'https',undefined,{
+        musicId:song.id,queueKey:'key' in song ? song.key : undefined,version:room.version
+      })) throw Error()
+      selection.current = {version:room.version+1,at:performance.now()}
+      setAuto(room.version+1)
+    } catch { setMusicError('ტრეკი ვერ ჩაიტვირთა. ხელახლა სცადე ან აირჩიე სხვა.') }
+    finally { setResolving(false) }
+  }
+  useEffect(()=>{
+    if (!isHost || !room || auto===null) return
+    if (room.version > auto || session.error) { setAuto(null); return }
+    if (room.version !== auto || !room.file?.music || room.playing || !active ||
+        localReady !== room.file.id || !session.readyCount) return
+    const together = session.readyCount >= session.participants
+    const timer = window.setTimeout(()=>{
+      if (sendCommand('play',undefined,{startPolicy:together ? 'together' : 'ready',version:auto})) setAuto(null)
+    },together ? 0 : 3500)
+    return ()=>window.clearTimeout(timer)
+  },[auto,isHost,room,active,session.readyCount,session.participants,session.error,localReady,sendCommand])
   function transport(startPolicy: "ready" | "together") {
     if (!room) return;
     if (room.playing) {
@@ -431,7 +468,8 @@ function Room({ id }: { id: string }) {
     if (!isHost || !active || !room?.file || !room.playing || !matched || d.state !== "ENDED") return;
     if (endSentFor.current === room.version) return;
     endSentFor.current = room.version;
-    sendCommand("end", undefined, { version: room.version });
+    if (session.queue.length) void playMusic(session.queue[0])
+    else sendCommand("end", undefined, { version: room.version });
   }, [isHost, active, room, matched, d.state, sendCommand]);
   const drift =
     connected &&
@@ -473,6 +511,8 @@ function Room({ id }: { id: string }) {
             {isHost && room && token && (
               <div className="panel track-panel">
                 <div className="source-choice" role="group" aria-label="ტრეკის წყარო">
+                  <button type="button" disabled={uploading} aria-pressed={sourceTab === "music"}
+                    onClick={() => setSource("music")}>მუსიკა</button>
                   <button type="button" disabled={uploading} aria-pressed={sourceTab === "file"}
                     onClick={() => setSource("file")}>აუდიოფაილი</button>
                   <button type="button" disabled={uploading} aria-pressed={sourceTab === "https"}
@@ -483,7 +523,10 @@ function Room({ id }: { id: string }) {
                     onClick={() => setSource("stream")}>yt-dlp</button>}
                 </div>
                 {sourceTab === "stream" && <p className="status-note">YouTube აუდიო · ჩართეთ ხმა ორივე ტელეფონზე და დაელოდეთ 5-წამიან ბუფერს.</p>}
-                {sourceTab === "https" ? (
+                <div hidden={sourceTab !== "music"}>
+                  <Library session={session} play={playMusic} busy={!connected || commandPending || resolving || uploading}/>
+                </div>
+                {sourceTab === "music" ? null : sourceTab === "https" ? (
                   <form className="track-form" onSubmit={event => {
                     event.preventDefault();
                     const audioUrl = String(new FormData(event.currentTarget).get("audioUrl")).trim();
@@ -515,6 +558,12 @@ function Room({ id }: { id: string }) {
                 />}
               </div>
             )}
+            {musicError && <p className="error" role="alert">{musicError}</p>}
+            {resolving && <p role="status">ტრეკი იტვირთება…</p>}
+            {room?.file?.music && <div className="panel"><Credit song={room.file.music}/>
+              {auto === room.version && <small>ბუფერის შევსების შემდეგ დაკვრა ავტომატურად დაიწყება.</small>}
+            </div>}
+            <Queue session={session} play={playMusic} busy={!connected || commandPending || resolving || uploading}/>
             {isHost && room?.file?.stream && (
               <button className="btn btn-secondary" disabled={!connected || commandPending}
                 onClick={() => sendCommand("end", undefined, { version: room.version })}>

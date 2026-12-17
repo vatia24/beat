@@ -1,4 +1,18 @@
+export interface Song {
+  id: string
+  title: string
+  artist: string
+  source: string
+  link?: string
+  license?: string
+  seconds?: number
+  catalogId?: string
+  playable?: boolean
+}
+export type QueueItem = Pick<Song,'id'|'title'|'artist'> & { key: string }
+
 export interface AudioFileInfo {
+  music?: Song
   stream?: boolean
   direct?: boolean
   id: string

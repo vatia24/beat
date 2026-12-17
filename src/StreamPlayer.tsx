@@ -1,3 +1,4 @@
+import { roomAudio, audioUnlocked } from './roomAudio'
 import { useEffect, useRef, useState } from 'react'
 import { mediaFileUrl } from './endpoints'
 import type { Telemetry } from './Diagnostics'
@@ -297,7 +298,7 @@ export default function StreamPlayer(props: Props) {
     }
     function enable() {
       if (!context) {
-        context = new AudioContext({ latencyHint: 'interactive' })
+        context = roomAudio()
         context.onstatechange = () => {
           if (context?.state !== 'running') { stop(); clock = new OutputClock() }
           tick()
@@ -305,6 +306,7 @@ export default function StreamPlayer(props: Props) {
       }
       void context.resume().then(tick, tick)
     }
+    if (audioUnlocked()) enable()
     actions.current = { enable, reset, tick }
     const timer = window.setInterval(tick, 80)
     document.addEventListener('visibilitychange', tick)
@@ -316,7 +318,7 @@ export default function StreamPlayer(props: Props) {
       document.removeEventListener('visibilitychange', tick)
       stop()
       if (ready) latest.current.onReadyChange(id, false)
-      if (context) { context.onstatechange = null; void context.close() }
+      if (context) { context.onstatechange = null }
     }
   }, [url, id])
   useEffect(() => { actions.current?.tick() }, [props.room.version, props.connected])

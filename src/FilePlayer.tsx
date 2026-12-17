@@ -1,3 +1,4 @@
+import { roomAudio, audioUnlocked } from './roomAudio'
 import { useEffect, useRef, useState } from 'react'
 import { mediaFileUrl } from './endpoints'
 import { DriftController, OutputClock, RateHistory, startPoint, voiceAction } from './file-clock'
@@ -277,7 +278,7 @@ export default function FilePlayer(props: Props) {
       if (disposed) return
       try {
         if (!context || context.state === 'closed') {
-          context = new AudioContext({ latencyHint: 'interactive' })
+          context = roomAudio()
           context.onstatechange = () => {
             if (context?.state !== 'running') {
               stop()
@@ -320,6 +321,7 @@ export default function FilePlayer(props: Props) {
       }
     }
 
+    if (audioUnlocked()) enable()
     actions.current = { enable, refresh: () => tick(), resync: () => tick(true) }
     const visibility = () => { tick() }
     document.addEventListener('visibilitychange', visibility)
@@ -339,7 +341,7 @@ export default function FilePlayer(props: Props) {
       buffer = null
       if (context) {
         context.onstatechange = null
-        void context.close().catch(() => {})
+
       }
     }
   }, [roomId, fileId, attempt])

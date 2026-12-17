@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AudioRequestError, createAudioStore } from './audio-store.mjs';
+import { musicLibrary } from './music.mjs';
 import { loadCatalog } from './catalog.mjs';
 import { startStream, youtubePcm, httpsPcm } from './stream.mjs';
 import { audioUrl } from './https-audio.mjs';
@@ -125,6 +126,8 @@ export function createBeatroomServer({
   const searchRequests = new Map();
   const audioStore = createAudioStore(audioBudgetBytes);
   const catalog = loadCatalog(catalogDirectory);
+  const library = musicLibrary(catalog);
+  const musicRequests = new Map();
   const dist = path.resolve(distDirectory);
   const origin = publicOrigin ? new URL(publicOrigin).origin : null;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8192, perMessageDeflate: false });
@@ -212,6 +215,22 @@ export function createBeatroomServer({
       if (pathname === '/healthz' && (request.method === 'GET' || request.method === 'HEAD')) {
         return respond(response, 200, { ok: true });
       }
+      if (pathname === '/api/music') {
+        if (!allowApi(request, response, origin, ['GET'], 'Content-Type')) return;
+        const q = searchParams.get('q')?.trim() || '';
+        const id = searchParams.get('id');
+        if (q.length > 80 || (id && id.length > 96)) return respond(response, 400, {error:'invalid_query'});
+        const ip = request.socket.remoteAddress;
+        const recent = (musicRequests.get(ip) || []).filter(ts=>now()-ts < 60000);
+        if (recent.length >= 100) return respond(response,429,{error:'rate_limit'});
+        if (musicRequests.size >= 4096) musicRequests.clear();
+        musicRequests.set(ip,[...recent,now()]);
+        try {
+          if (!id) return respond(response,200,await library.search(q));
+          const track = await library.resolve(id);
+          return respond(response,track ? 200 : 404,{track});
+        } catch { return respond(response,502,{error:'unavailable'}); }
+      }
       if (pathname === '/api/catalog') {
         if (!allowApi(request, response, origin, ['GET'], 'Content-Type')) return;
         const q = (searchParams.get('q') ?? '').trim().toLocaleLowerCase();
@@ -255,7 +274,7 @@ export function createBeatroomServer({
         const hostToken = randomBytes(32).toString('base64url');
         const created = now();
         const state = { id, version: 0, videoId: null, file: null, playing: false, anchorServerMs: created, anchorMediaSec: 0 };
-        rooms.set(id, { state, hostToken, members: new Set(), readyMembers: new Set(), audio: null, seen: new Set(), emptySince: created, sockets: new Map() });
+        rooms.set(id, { state, queue: [], hostToken, members: new Set(), readyMembers: new Set(), audio: null, seen: new Set(), emptySince: created, sockets: new Map() });
         return respond(response, 201, { roomId: id, hostToken });
       }
       const segment = /^\/api\/rooms\/([a-f0-9]{12})\/audio\/([a-f0-9]{32})\/(manifest|\d{1,8})$/.exec(pathname);
@@ -366,7 +385,7 @@ export function createBeatroomServer({
         clearTimeout(room.streamExpiry);
         room.sockets.set(socket, { participantId: socket.participantId, role });
         send(socket, {
-          type: 'welcome', streaming: !!streamProvider,
+          type: 'welcome', queue: room.queue, streaming: !!streamProvider,
           room: room.state,
           role,
           participants: room.members.size,
@@ -406,6 +425,23 @@ export function createBeatroomServer({
         }
         return;
       }
+      if (msg.type === 'queue') {
+        if (!room || role !== 'host') return fail('forbidden','Host only','queue');
+        const list = room.queue;
+        const index = list.findIndex(t=>t.key === msg.key);
+        if (msg.op === 'add' && Array.isArray(msg.tracks)) {
+          if (msg.tracks.length + list.length > 60 || !msg.tracks.every(t=>
+            typeof t?.id === 'string' && /^(local|ov|jm|au|sample):[a-zA-Z0-9_-]{1,64}$/.test(t.id)
+            && typeof t.title === 'string' && typeof t.artist === 'string'))
+            return fail('bad_queue','Invalid queue','queue');
+          for (const t of msg.tracks) list.push({key:randomBytes(8).toString('hex'),id:t.id,
+            title:t.title.slice(0,160),artist:t.artist.slice(0,100)});
+        } else if (msg.op === 'clear') list.length = 0;
+        else if (msg.op === 'remove' && index >= 0) list.splice(index,1);
+        else if (msg.op === 'up' && index > 0) list.splice(index-1,0,...list.splice(index,1));
+        else return;
+        return broadcast(room,{type:'queue',queue:list});
+      }
       if (msg.type !== 'command') return fail('invalid_message', 'უცნობი შეტყობინებაა.');
       const { requestId, action, version, videoId } = msg;
       if (!room) return fail('not_joined', 'ჯერ ოთახში შედი.', requestId);
@@ -416,8 +452,14 @@ export function createBeatroomServer({
       if (room.seen.has(requestId)) return send(socket, { type: 'state', room: room.state });
       const state = room.state;
       if (version !== state.version) return fail('stale_version', 'ოთახის მდგომარეობა განახლდა.', requestId, true);
+      const music = msg.musicId && library.lookup(msg.musicId);
+      if (msg.musicId && (!music || !(music.url || music.catalogId) ||
+          action !== (music.catalogId ? 'catalog' : 'https')))
+        return fail('music_unavailable','Unavailable',requestId);
+      if (msg.queueKey && (!music || !room.queue.some(t=>t.key===msg.queueKey && t.id===music.id)))
+        return fail('music_unavailable','Queue changed',requestId);
       if (action === 'catalog') {
-        const selected = typeof msg.catalogId === 'string' ? catalog.get(msg.catalogId) : null;
+        const selected = catalog.get(music?.catalogId ?? msg.catalogId);
         if (!selected) return fail('catalog_not_found', 'აუდიო კატალოგში ვერ მოიძებნა.', requestId);
         releaseAudio(room);
         room.audio = selected;
@@ -425,7 +467,7 @@ export function createBeatroomServer({
           anchorMediaSec: 0, anchorServerMs: received };
       } else if (action === 'stream' || action === 'https') {
         const direct = action === 'https';
-        const url = direct ? audioUrl(msg.audioUrl) : null;
+        const url = direct ? audioUrl(music?.url ?? msg.audioUrl) : null;
         if (direct && !url) return fail('invalid_audio_url', 'Invalid HTTPS URL', requestId);
         if (!direct && (!streamProvider || typeof videoId !== 'string' || !videoIdPattern.test(videoId)))
           return fail('invalid_video', 'Invalid stream', requestId);
@@ -475,6 +517,14 @@ export function createBeatroomServer({
           anchorServerMs: received + (playing ? startLeadMs : 0) };
       } else {
         return fail('invalid_command', 'უცნობი ბრძანებაა.', requestId);
+      }
+      if (music) {
+        const {url, ...info} = music;
+        room.state.file = {...room.state.file, name:music.title, music:info};
+        if (msg.queueKey) {
+          room.queue = room.queue.filter(t=>t.key!==msg.queueKey);
+          broadcast(room,{type:'queue',queue:room.queue});
+        }
       }
       room.state.version++;
       room.seen.add(requestId);

@@ -124,6 +124,7 @@ export function createBeatroomServer({
 } = {}) {
   const rooms = new Map();
   const searchRequests = new Map();
+  const videoCache = new Map();
   const audioStore = createAudioStore(audioBudgetBytes);
   const catalog = loadCatalog(catalogDirectory);
   const library = musicLibrary(catalog);
@@ -325,23 +326,31 @@ export function createBeatroomServer({
         const query = searchParams.get('q')?.trim() ?? '';
         if (query.length < 2 || query.length > 80) return respond(response, 400, { error: 'invalid_query' });
         if (!process.env.YOUTUBE_API_KEY) return respond(response, 503, { error: 'search_unavailable' });
+        const musicOnly = searchParams.get('music') === '1';
+        const cacheKey = Number(musicOnly)+':'+query.toLowerCase();
+        const cached = videoCache.get(cacheKey);
+        if (cached?.until > now()) return respond(response, 200, cached.data);
         const address = request.socket.remoteAddress ?? 'unknown';
         const previous = searchRequests.get(address) ?? -Infinity;
         if (now() - previous < 5000) return respond(response, 429, { error: 'search_rate_limited' });
         if (searchRequests.size > 4096) searchRequests.clear();
         searchRequests.set(address, now());
-        const params = new URLSearchParams({ part: 'snippet', type: 'video', maxResults: '8', q: query,
+        const params = new URLSearchParams({ part: 'snippet', type: 'video', maxResults: musicOnly ? '25' : '8', q: query,
+          ...(musicOnly ? {videoCategoryId:'10',videoEmbeddable:'true',videoSyndicated:'true'} : {}),
           key: process.env.YOUTUBE_API_KEY });
         const upstream = await fetch(`https://www.googleapis.com/youtube/v3/search?${params}`, {
           signal: AbortSignal.timeout(8000),
         });
         if (!upstream.ok) return respond(response, 502, { error: 'search_failed' });
         const data = await upstream.json();
-        return respond(response, 200, { results: (data.items ?? []).filter(item =>
+        const payload = { results: (data.items ?? []).filter(item =>
           /^[A-Za-z0-9_-]{11}$/.test(item.id?.videoId ?? '')).map(item => ({
           id: item.id.videoId, title: item.snippet?.title ?? '', channel: item.snippet?.channelTitle ?? '',
           thumbnail: item.snippet?.thumbnails?.default?.url ?? '',
-        })) });
+        })) };
+        if (videoCache.size >= 200) videoCache.delete(videoCache.keys().next().value);
+        videoCache.set(cacheKey,{until:now()+900000,data:payload});
+        return respond(response,200,payload);
       }
       if (pathname === '/api/rooms' && (request.method === 'POST' || request.method === 'OPTIONS')) {
         if (!allowApi(request, response, origin, ['POST'], 'Content-Type')) return;

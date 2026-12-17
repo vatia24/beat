@@ -15,6 +15,8 @@ function readLists(): Playlist[] {
   } catch { return [] }
 }
 
+const editions={cover:'ქავერი',remix:'რემიქსი',live:'ლაივი',acoustic:'აკუსტიკური',version:'სხვა ვერსია'}
+
 export function Credit({song,action,disabled}:{song:Song;action?:()=>void;disabled?:boolean}) {
   return <div className="credit">
     {action ? <button className="song-title" disabled={disabled} onClick={action}>{song.title}</button> :
@@ -22,8 +24,12 @@ export function Credit({song,action,disabled}:{song:Song;action?:()=>void;disabl
       <strong>{song.title}</strong>}
     <small>{song.artist && song.artist+' · '}
       {song.link ? <a href={song.link} target="_blank" rel="noreferrer">{song.source} ↗</a> : song.source}
+      {song.verified && ' · დადასტურებული პროფილი'}
+      {song.edition && ' · '+editions[song.edition]}
+      {song.album && ' · '+song.album}
+      {song.copyright && ' · © '+song.copyright}
       {song.license && song.playable!==false && <> · <a href={song.license} target="_blank" rel="noreferrer">
-        {song.license.includes('/zero/') ? 'CC0' : song.license.includes('/by-sa/') ? 'CC BY-SA' : 'CC BY'} · Opus</a></>}
+        {song.license.includes('open-music-license') ? 'Audius OML' : song.license.includes('/zero/') ? 'CC0' : song.license.includes('/by-sa/') ? 'CC BY-SA' : 'CC BY'} · Opus</a></>}
       {song.preview && ' · პირველი MP3'}
       {!!song.seconds && ' · '+Math.floor(song.seconds/60)+':'+String(song.seconds%60).padStart(2,'0')}
     </small>
@@ -57,7 +63,7 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
   const [query,submit] = useState({q:'',page:1})
   const [more,setMore] = useState(false)
   const [loading,setLoading] = useState(false)
-  const [onlyPlayable,togglePlayable] = useState(true)
+  const [onlyPlayable,togglePlayable] = useState(false)
   const [source,setSource] = useState('')
   const [results,setResults] = useState<Song[]>([])
   const [status,setStatus] = useState('')
@@ -108,8 +114,10 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
     return save(lists.map((l,i)=>i===idx ? {...l,songs} : l))
   }
   const filtered = results.filter(s=>!source || s.source===source)
-  const songs = tab==='search' ? filtered.filter(s=>!onlyPlayable || s.playable) : list?.songs || []
-  const playable = songs.filter(s=>s.playable)
+  const matches = new Map(results.filter(t=>t.playable).map(t=>[t.id,t]))
+  const canPlay=(s:Song)=>s.playable || (tab==='search' && !!s.matchId && matches.has(s.matchId))
+  const songs = tab==='search' ? filtered.filter(s=>!onlyPlayable || canPlay(s)) : list?.songs || []
+  const playable = songs.filter(canPlay)
   function addSong(song:Song) {
     const target = list || {name:'ჩემი მუსიკა',songs:[]}
     if (list ? change([...list.songs,song]) : save([{...target,songs:[song]}])) notify('შენახულია · '+target.name)
@@ -134,7 +142,7 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
       <small>ფლეილისტები ამ ბრაუზერში ინახება.</small>
     </>}
     {tab==='search' && <div className="music-row" aria-label="კოლექციები">
-      {['','House','Techno','Jazz','Rock','Pop','Hip Hop','Beethoven','Josh Woodward','Scott Buckley'].map(q=>
+      {['','Skrillex','Diplo','Pink Floyd','Radiohead','King Crimson','House','Techno','Jazz','Rock','Pop','Hip Hop','Beethoven','Josh Woodward','Scott Buckley'].map(q=>
         <button key={q} aria-pressed={query.q===q} onClick={()=>{setTerm(q);submit({q,page:1})}}>{q||'კოლექცია'}</button>)}
     </div>}
     {list && <div className="music-row">
@@ -159,18 +167,21 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
     </> : !songs.length ? 'ძიებიდან დაამატე ტრეკები ფლეილისტში.' : ''}</small>
     {!!songs.length && !playable.length && <small>ამ ჩანაწერებს ოთახში ვერ დავუკრავთ. შეგიძლია გახსნა წყაროს გვერდი ან შეინახო ბმული ფლეილისტში.</small>}
     <ul className="songs">{songs.map((s,i)=>{
-      const saved = list?.songs.some(t=>t.id===s.id)
+      const match=tab==='search' && s.matchId ? matches.get(s.matchId) : undefined
+      const track=match || s
+      const saved = list?.songs.some(t=>t.id===track.id)
       return <li key={s.id}>
-        <Credit song={s} action={s.playable ? ()=>play(s) : undefined} disabled={busy}/>
+        <Credit song={s} action={track.playable ? ()=>play(track) : undefined} disabled={busy}/>
         <div className="music-row">
-          {s.playable ? <>
-            <button disabled={busy} onClick={()=>play(s)}>▶ დაკვრა</button>
-            <button disabled={busy} onClick={()=>session.editQueue('add',undefined,[s])}>+ რიგში</button>
+          {track.playable ? <>
+            <button disabled={busy} onClick={()=>play(track)}>▶ დაკვრა{match && " · "+match.source}</button>
+            <button disabled={busy} onClick={()=>session.editQueue('add',undefined,[track])}>+ რიგში</button>
           </> : s.link && <a className="source-open" href={s.link} target="_blank" rel="noreferrer">წყაროზე გახსნა ↗</a>}
           {tab==='lists' ? <button onClick={()=>change(songs.filter((_,j)=>i!==j))}>ამოღება</button> :
-            <button disabled={!!saved} onClick={()=>addSong(s)}>{saved ? '✓ შენახულია' : '+ ფლეილისტში'}</button>}
+            <button disabled={!!saved} onClick={()=>addSong(track)}>{saved ? '✓ შენახულია' : '+ ფლეილისტში'}</button>}
         </div>
-        {!s.playable && <small>მხოლოდ ბმული · ოთახში არ ირთვება</small>}
+        {match && <small>იგივე ISRC · დაკვრა და შენახვა {match.source}-დან</small>}
+        {!track.playable && <small>მხოლოდ კატალოგი · ოთახში არ ირთვება{s.isrc && ' · '+s.isrc}</small>}
       </li>
     })}</ul>
     {tab==='search' && more && <button className="btn btn-secondary" disabled={loading}

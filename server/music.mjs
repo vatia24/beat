@@ -1,3 +1,4 @@
+import { discovery, discover, edition, audiusTrack } from './discovery.mjs'
 import { artists, artistSearch, commons } from './collections.mjs'
 import { audioUrl } from './https-audio.mjs'
 
@@ -26,11 +27,7 @@ function normalize(provider, t) {
     item.license = secure(t.license_url)
     if (['by','by-sa','cc0'].includes(t.license) && item.link && permitted(item.license)) item.url = secure(t.url)
   } else if (provider === 'au') {
-    item.source = 'Audius'
-    item.link = secure('https://audius.co/'+String(t.permalink || '').replace(/^\/+/, ''))
-    item.license = secure(t.license)
-    if (t.is_streamable && !t.is_stream_gated && permitted(item.license))
-      item.url = au+'/'+encodeURIComponent(t.id)+'/stream?app_name=Beatroom'
+    return audiusTrack(t,item)
   } else {
     item.tags = Object.values(t.musicinfo?.tags || {}).flat().join(' ')
     item.source = 'Jamendo'
@@ -52,7 +49,7 @@ export function hostRecord(id, raw) {
   if (track.url) return track
 }
 
-const pageSizes = {ia:30,net:25,ov:40,au:20,jm:50,cc:2}
+const pageSizes = {mb:20,dz:20,ht:20,ia:30,net:25,ov:40,au:20,jm:50,cc:2}
 const collections = ['netlabels','freemusicarchive','blocsonic','musicforprogramming']
 
 async function mixter(fetcher,q,id,page) {
@@ -116,8 +113,10 @@ export function musicLibrary(catalog, fetcher = fetch, key = process.env.JAMENDO
   const local = () => [...catalog.values()].map(({file}) => ({
     id:'local:'+file.id, title:file.name, artist:'', source:'Beatroom', catalogId:file.id,
   }))
-  const providers = {wm:'Wikimedia Commons',cc:'ccMixter',net:'IA Indie',ia:'Internet Archive',ov:'Openverse',au:'Audius',...(key ? {jm:'Jamendo'} : {})}
+  const lookupExtra=discover(fetcher)
+  const providers = {...discovery,wm:'Wikimedia Commons',cc:'ccMixter',net:'IA Indie',ia:'Internet Archive',ov:'Openverse',au:'Audius',...(key ? {jm:'Jamendo'} : {})}
   async function query(provider, q, id, page=1) {
+    if (Object.hasOwn(discovery,provider)) return lookupExtra(provider,q,id,page)
     if (provider==='wm') return commons(fetcher,q,id,page)
     if (provider==='ia' || provider==='net') return archiveSearch(fetcher,q,id,provider,page)
     if (provider==='cc') return mixter(fetcher,q,id,page)
@@ -153,7 +152,8 @@ export function musicLibrary(catalog, fetcher = fetch, key = process.env.JAMENDO
   }
   async function resolve(id) {
     let track = lookup(id)
-    if ((!track || track.preview) && /^(wm:\d{1,12}|cc:\d{1,15}|net:[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}|ia:jamendo-\d{1,15}|ov:[a-f0-9-]{36}|au:[\w-]{1,32}|jm:\d{1,15})$/.test(id)) {
+    if ((!track || track.preview || /^(au|ht):/.test(id)) && /^(ht:\d{1,15}|wm:\d{1,12}|cc:\d{1,15}|net:[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}|ia:jamendo-\d{1,15}|ov:[a-f0-9-]{36}|au:[\w-]{1,32}|jm:\d{1,15})$/.test(id)) {
+      if (/^(au|ht):/.test(id)) items.delete(id)
       track = undefined
       const [provider, token] = id.split(':')
       if (providers[provider]) track = (await query(provider,'',token)).find(t=>t.id===id)
@@ -180,9 +180,10 @@ export function musicLibrary(catalog, fetcher = fetch, key = process.env.JAMENDO
         const title = t.title.toLowerCase()
         const artist = t.artist.toLowerCase()
         const tier = t.url || t.catalogId ? 200 : t.preview ? 100 : 0
-        return tier + (!term ? 0 : title===term || artist===term ? 30 :
+        return tier + (t.verified?5:0) + (t.edition?0:2) + (!term ? 0 : artist+' '+title===term ? 50 : title===term || artist===term ? 30 :
           title.startsWith(term) ? 20 : (artist+' '+title).includes(term) ? 10 : 0)
       }
+      for(const t of tracks) t.edition=edition(t.title)
       tracks.sort((a,b)=>score(b)-score(a))
       const seen = new Set()
       const words = term.normalize('NFKC').match(/[\p{L}\p{N}]+/gu) || []
@@ -198,6 +199,12 @@ export function musicLibrary(catalog, fetcher = fetch, key = process.env.JAMENDO
       }).map(remember).sort((a,b)=>Number(b.playable)-Number(a.playable))
       const more = page<50 && (selected.more || localMatches.length>page*30 || responses.some((r,i)=>
         r.status==='fulfilled' && names[i]!=='ov' && (r.value.more || r.value.length>=pageSizes[names[i]])))
+      const available=new Map(results.filter(t=>t.playable && t.isrc && !t.edition).map(t=>[t.isrc,t]))
+      for(const t of results){
+        const match=available.get(t.isrc)
+        if(!t.playable && match && !t.edition && t.seconds && match.seconds && Math.abs(t.seconds-match.seconds)<=3)
+          t.matchId=match.id
+      }
       return {results,failed,jamendo:!!key,more,page}
     })()
     searches.set(cacheKey,{promise,until:Date.now()+60000})

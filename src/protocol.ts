@@ -7,6 +7,12 @@ export interface Song {
   license?: string
   seconds?: number
   catalogId?: string
+  album?: string
+  verified?: boolean
+  copyright?: string
+  isrc?: string
+  matchId?: string
+  edition?: 'cover'|'remix'|'live'|'acoustic'|'version'
   preview?: boolean
   playable?: boolean
 }

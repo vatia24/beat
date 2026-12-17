@@ -30,7 +30,7 @@ export async function openSearch(q:string, signal:AbortSignal):Promise<Song[]> {
   let retry = 0
   try { retry=Number(sessionStorage.getItem('beatroom:ov-retry')) } catch { /* No storage */ }
   if (retry>Date.now()) throw Error('quota')
-  const r=await fetch(endpoint+'?category=music&license=by,cc0&page_size=20&q='+encodeURIComponent(q),{signal})
+  const r=await fetch(endpoint+'?category=music&license=by,cc0&page_size=40&q='+encodeURIComponent(q),{signal})
   if (r.status===429) {
     try { sessionStorage.setItem('beatroom:ov-retry',String(Date.now()+1000*(Number(r.headers.get('retry-after')) || 60))) } catch { /* No storage */ }
   }

@@ -22,7 +22,7 @@ export function Credit({song,action,disabled}:{song:Song;action?:()=>void;disabl
       <strong>{song.title}</strong>}
     <small>{song.artist && song.artist+' · '}
       {song.link ? <a href={song.link} target="_blank" rel="noreferrer">{song.source} ↗</a> : song.source}
-      {song.license && <> · <a href={song.license} target="_blank" rel="noreferrer">
+      {song.license && song.playable!==false && <> · <a href={song.license} target="_blank" rel="noreferrer">
         {song.license.includes('/zero/') ? 'CC0' : 'CC BY'} · Opus</a></>}
       {song.preview && ' · პირველი MP3'}
       {!!song.seconds && ' · '+Math.floor(song.seconds/60)+':'+String(song.seconds%60).padStart(2,'0')}
@@ -54,15 +54,24 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
   const [notice,notify] = useState('')
   const [tab,setTab] = useState<'search'|'lists'>('search')
   const [term,setTerm] = useState('')
-  const [query,submit] = useState({q:''})
+  const [query,submit] = useState({q:'',page:1})
+  const [more,setMore] = useState(false)
+  const [loading,setLoading] = useState(false)
+  const [onlyPlayable,togglePlayable] = useState(false)
+  const [source,setSource] = useState('')
   const [results,setResults] = useState<Song[]>([])
   const [status,setStatus] = useState('')
   const list = lists[idx]
   useEffect(()=>{
     const cancel = new AbortController()
-    setStatus('ვეძებ…')
-    setResults([])
-    fetch(musicUrl(query.q),{signal:cancel.signal}).then(async r=>{
+    setLoading(true)
+    setStatus('')
+    if (query.page===1) {
+      setResults([])
+      setSource('')
+      setMore(false)
+    }
+    fetch(musicUrl(query.q,undefined,query.page),{signal:cancel.signal}).then(async r=>{
       if (!r.ok) throw Error()
       const data = await r.json()
       if (cancel.signal.aborted) return
@@ -76,10 +85,19 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
         } catch { /* Keep the remaining providers usable. */ }
       }
       if (cancel.signal.aborted) return
-      setResults(data.results)
-      setStatus([query.q ? (data.results.length ? 'ოთახში დაკვრა · '+data.results.filter((s:Song)=>s.playable).length : 'ვერ მოიძებნა') : 'სცადე ეს ტრეკები',
-        data.failed.length ? 'დროებით მიუწვდომელია '+data.failed.join(', ') : ''].filter(Boolean).join(' · '))
+      setResults(previous=>{
+        const entries = new Map<string,Song>()
+        for (const s of [...previous,...data.results] as Song[]) {
+          const key=s.link || s.id
+          if (!entries.has(key) || (!entries.get(key)?.playable && s.playable)) entries.set(key,s)
+        }
+        const rank = (s:Song)=>s.playable ? s.preview ? 1 : 0 : 2
+        return [...entries.values()].sort((a,b)=>rank(a)-rank(b))
+      })
+      setMore(data.more)
+      setStatus(data.failed.length ? 'დროებით მიუწვდომელია '+data.failed.join(', ') : '')
     }).catch(()=>{if (!cancel.signal.aborted) setStatus('ძიება ვერ მოხერხდა. ხელახლა სცადე.')})
+      .finally(()=>{if (!cancel.signal.aborted) setLoading(false)})
     return ()=>cancel.abort()
   },[query])
   function save(next:Playlist[]) {
@@ -89,7 +107,8 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
   function change(songs:Song[]) {
     return save(lists.map((l,i)=>i===idx ? {...l,songs} : l))
   }
-  const songs = tab==='search' ? results : list?.songs || []
+  const filtered = results.filter(s=>!source || s.source===source)
+  const songs = tab==='search' ? filtered.filter(s=>!onlyPlayable || s.playable) : list?.songs || []
   const playable = songs.filter(s=>s.playable)
   function addSong(song:Song) {
     const target = list || {name:'ჩემი მუსიკა',songs:[]}
@@ -100,7 +119,7 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
       <button aria-pressed={tab==='search'} onClick={()=>setTab('search')}>ძიება</button>
       <button aria-pressed={tab==='lists'} onClick={()=>setTab('lists')}>ფლეილისტები · {lists.length}</button>
     </div>
-    {tab==='search' ? <form className="music-row" onSubmit={e=>{e.preventDefault();submit({q:term.trim()})}}>
+    {tab==='search' ? <form className="music-row" onSubmit={e=>{e.preventDefault();submit({q:term.trim(),page:1})}}>
       <input type="search" maxLength={80} value={term} onChange={e=>setTerm(e.target.value)} placeholder="სიმღერა ან არტისტი" aria-label="სიმღერა ან არტისტი"/>
       <button type="submit">მოძებნა</button>
     </form> : <>
@@ -122,7 +141,18 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
         <button onClick={()=>{if (confirm('წავშალო „'+list.name+'“?') && save(lists.filter((_,i)=>idx!==i))) select(0)}}>წაშლა</button></>}
     </div>}
     {notice && <small role="alert">{notice}</small>}
-    <small role="status">{tab==='search' ? status : !songs.length ? 'ძიებიდან დაამატე ტრეკები ფლეილისტში.' : ''}</small>
+    {tab==='search' && results.length>0 && <div className="music-row">
+      <button aria-pressed={onlyPlayable} onClick={()=>togglePlayable(!onlyPlayable)}>მხოლოდ დასაკრავი</button>
+      <select aria-label="კატალოგი" value={source} onChange={e=>setSource(e.target.value)}>
+        <option value="">ყველა წყარო</option>
+        {[...new Set(results.map(s=>s.source))].map(name=><option key={name}>{name}</option>)}
+      </select>
+    </div>}
+    <small role="status">{tab==='search' ? <>
+      {results.length>0 && <>ოთახში დაკვრა · {playable.length} / {filtered.length}</>}
+      {loading ? ' ვეძებ…' : !songs.length && ' შესაბამისი ტრეკი ვერ მოიძებნა.'}
+      {status && <span> {status}</span>}
+    </> : !songs.length ? 'ძიებიდან დაამატე ტრეკები ფლეილისტში.' : ''}</small>
     {!!songs.length && !playable.length && <small>ამ ჩანაწერებს ოთახში ვერ დავუკრავთ. შეგიძლია გახსნა წყაროს გვერდი ან შეინახო ბმული ფლეილისტში.</small>}
     <ul className="songs">{songs.map((s,i)=>{
       const saved = list?.songs.some(t=>t.id===s.id)
@@ -139,5 +169,7 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
         {!s.playable && <small>მხოლოდ ბმული · ოთახში არ ირთვება</small>}
       </li>
     })}</ul>
+    {tab==='search' && more && <button className="btn btn-secondary" disabled={loading}
+      onClick={()=>submit({...query,page:query.page+1})}>მეტი შედეგი</button>}
   </div>
 }

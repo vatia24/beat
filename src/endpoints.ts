@@ -20,9 +20,10 @@ export function youtubeSearchUrl(query: string): string {
   return url.href
 }
 
-export function musicUrl(q: string, id?: string) {
+export function musicUrl(q: string, id?: string, page=1) {
   const url = new URL('/api/music', roomServerOrigin())
   url.searchParams.set(id ? 'id' : 'q', id || q)
+  if(page>1) url.searchParams.set('page',String(page))
   return url.href
 }
 

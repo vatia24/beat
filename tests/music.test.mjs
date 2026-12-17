@@ -6,6 +6,7 @@ test('isolates provider failure and only offers eligible HTTPS tracks for room p
   let calls=0
   const library=musicLibrary(new Map(), async url=>{
     if (url.includes('archive.org')) return Response.json({response:{docs:[]}})
+    if (url.includes('ccmixter.org')) return Response.json([])
     calls++
     if (url.includes('audius')) throw Error('timeout')
     const track={title:'Demo', creator:'Artist', license:'by', license_url:'https://creativecommons.org/licenses/by/4.0/',
@@ -66,4 +67,47 @@ test('archive resolves licensed Jamendo records to a playable MP3 and rejects re
   const other=musicLibrary(new Map(),async()=>Response.json({metadata:{...metadata,'access-restricted-item':restricted},
     files:[{source:'original',name:'1.mp3',size:32000}]}),'')
   assert.equal(await other.resolve(results[0].id),null)
+})
+
+test('search prioritizes direct tracks, pages upstream, isolates caches and drops unrelated multiword results',async()=>{
+  const requests=[]
+  const lib=musicLibrary(new Map(), async url=>{
+    const u=new URL(url)
+    requests.push(u)
+    if (u.hostname==='ccmixter.org') return Response.json([{
+      upload_id:91,upload_name:'Deep House',user_real_name:'Artist',file_page_url:'https://ccmixter.org/files/a/91',
+      license_url:'http://creativecommons.org/licenses/by/3.0/',files:[{download_url:'https://ccmixter.org/content/test.mp3'}]
+    }])
+    if (u.hostname==='api.jamendo.com') return Response.json({results:Array.from({length:50},(_,i)=>({
+      id:Number(u.searchParams.get('offset'))+i+1,name:i?'Deep House '+i:'Unrelated',audio:'https://example.org/test.mp3',
+      license_ccurl:'https://creativecommons.org/licenses/by/4.0/'
+    }))})
+    if (u.hostname==='archive.org') return Response.json({response:{docs:[{
+      identifier:'abc_net',creator:'Test',collection:['netlabels'],title:'Deep House',licenseurl:'https://creativecommons.org/licenses/by/4.0/'
+    }]}})
+    if (u.hostname==='api.audius.co') return Response.json({data:[{id:'external',title:'Deep House',permalink:'/a/b'}]})
+    return Response.json({results:[]})
+  },'test-key')
+  const one=await lib.search('deep house')
+  const two=await lib.search('deep house',2)
+  assert.ok(one.more)
+  assert.equal(one.results[0].id,'jm:2')
+  assert.equal(one.results.at(-3).id,'net:abc_net')
+  assert.equal(one.results.find(t=>t.id==='cc:91').playable,false)
+  assert.equal(one.results.at(-1).playable,false)
+  assert.ok(!one.results.some(t=>t.title==='Unrelated'))
+  assert.ok(!one.results.some(t=>t.id==='jm:52'))
+  assert.ok(two.results.some(t=>t.id==='jm:52'))
+  assert.ok(requests.some(u=>u.searchParams.get('ccnc')==='false'&&u.searchParams.get('offset')==='50'))
+  assert.doesNotMatch(JSON.stringify(two),/test-key|content\/test.mp3/)
+})
+
+test('netlabel recordings resolve via metadata and disallow unlisted collections', async()=>{
+  const metadata={identifier:'Album.A',title:'Album',collection:['netlabels'],licenseurl:'https://creativecommons.org/licenses/by/4.0/'}
+  const lib=musicLibrary(new Map(),async()=>Response.json({metadata,files:[{name:'First Song.mp3',size:42000,source:'derivative'}]}))
+  assert.ok((await lib.resolve('net:Album.A')).playable)
+  assert.equal(lib.lookup('net:Album.A').url,'https://archive.org/download/Album.A/First%20Song.mp3')
+  metadata.collection=['other']
+  metadata.identifier='Album.B'
+  assert.equal(await lib.resolve('net:Album.B'),null)
 })

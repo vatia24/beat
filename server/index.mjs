@@ -300,7 +300,11 @@ export function createBeatroomServer({
         if (musicRequests.size >= 4096) musicRequests.clear();
         musicRequests.set(ip,[...recent,now()]);
         try {
-          if (!id) return respond(response,200,await library.search(q));
+          if (!id) {
+            const page = Number(searchParams.get('page') || 1);
+            if (!Number.isInteger(page) || page<1 || page>50) return respond(response,400,{error:'invalid_page'});
+            return respond(response,200,await library.search(q,page));
+          }
           const track = await library.resolve(id);
           return respond(response,track ? 200 : 404,{track});
         } catch { return respond(response,502,{error:'unavailable'}); }
@@ -515,7 +519,7 @@ export function createBeatroomServer({
         const index = list.findIndex(t=>t.key === msg.key);
         if (msg.op === 'add' && Array.isArray(msg.tracks)) {
           if (msg.tracks.length + list.length > 60 || !msg.tracks.every(t=>
-            typeof t?.id === 'string' && /^(local|ov|jm|au|ia|sample):[a-zA-Z0-9_-]{1,64}$/.test(t.id)
+            typeof t?.id === 'string' && /^(local|ov|jm|au|ia|sample|cc|net):[a-zA-Z0-9_.-]{1,80}$/.test(t.id)
             && typeof t.title === 'string' && typeof t.artist === 'string'))
             return fail('bad_queue','Invalid queue','queue');
           for (const t of msg.tracks) list.push({key:randomBytes(8).toString('hex'),id:t.id,

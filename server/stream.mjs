@@ -2,6 +2,44 @@ import { spawn } from 'node:child_process'
 import { resolve, delimiter } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { streamLog } from './stream-log.mjs'
+import { pipeline } from 'node:stream/promises'
+import { audioBytes } from './https-audio.mjs'
+
+function decode(log) {
+  const decoder = spawn(process.env.FFMPEG_PATH || 'ffmpeg', [
+    '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'pipe',
+    '-i', 'pipe:0', '-map', '0:a:0', '-ar', '48000', '-ac', '2',
+    '-f', 's16le', 'pipe:1'
+  ], { windowsHide: true, stdio: 'pipe' })
+  log.observe('ffmpeg', decoder)
+  return decoder
+}
+
+export function httpsPcm(url) {
+  const log = streamLog()
+  const state = log.metrics.processes.https = { startedMs: log.event('https_start') }
+  const abort = new AbortController()
+  const decoder = decode(log)
+  function stop() {
+    abort.abort()
+    if (decoder.pid && decoder.exitCode === null && !decoder.killed) decoder.kill('SIGKILL')
+  }
+  const exit = new Promise(resolve => {
+    decoder.once('error', () => { stop(); resolve(false) })
+    decoder.once('close', code => { if (code !== 0) stop(); resolve(code === 0) })
+  })
+  const input = pipeline(audioBytes(url, abort.signal, log), decoder.stdin, { signal: abort.signal })
+    .then(() => true, err => {
+      if (!abort.signal.aborted && err.code !== 'EPIPE') {
+        state.error = /^(http_\d{3}|invalid_host|invalid_redirect|not_audio|too_large|redirect_limit|timeout)$/.test(err.message)
+          ? err.message : 'source_unavailable'
+        log.event('https_failure', { reason: state.error, code: err.code })
+      }
+      stop()
+      return false
+    })
+  return { pcm: decoder.stdout, log, stop, completed: Promise.all([input, exit]).then(([ok, decoded]) => ok && decoded) }
+}
 
 const segmentBytes = 24000 * 4
 const ahead = 40
@@ -24,13 +62,8 @@ export function youtubePcm(videoId) {
     '--match-filters', '!is_live', '-f', 'bestaudio', '-o', '-',
     'https://www.youtube.com/watch?v=' + videoId
   ], { ...options, env })
-  const decoder = spawn(process.env.FFMPEG_PATH || 'ffmpeg', [
-    '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'pipe',
-    '-i', 'pipe:0', '-map', '0:a:0', '-ar', '48000', '-ac', '2',
-    '-f', 's16le', 'pipe:1'
-  ], { ...options, stdio: ['pipe', 'pipe', 'pipe'] })
+  const decoder = decode(log)
   log.observe('yt-dlp', source)
-  log.observe('ffmpeg', decoder)
   source.stdout.on('data', chunk => log.bytes('sourceBytes', chunk.length))
   function stop() {
     for (const child of [decoder, source]) {

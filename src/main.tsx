@@ -387,7 +387,7 @@ function Room({ id }: { id: string }) {
     target: number | null;
   }>({ v: -1, localMs: 0, serverMs: null, data: { position: null, state: "WAITING" }, target: null });
   const [now, setNow] = useState<number | null>(null);
-  const [source, setSource] = useState<"file" | "youtube" | "stream" | null>(null);
+  const [source, setSource] = useState<"file" | "youtube" | "stream" | "https" | null>(null);
   const [uploading, setUploading] = useState(false);
   const [localReady, setLocalReady] = useState<string | null>(null);
   const onReadyChange = useCallback((fileId: string, ready: boolean) => {
@@ -410,7 +410,7 @@ function Room({ id }: { id: string }) {
     return () => clearInterval(timer);
   }, [serverNow]);
   const isHost = role === "host";
-  const sourceTab = source ?? (room?.file?.stream ? "stream" : room?.videoId ? "youtube" : "file");
+  const sourceTab = source ?? (room?.file?.direct ? "https" : room?.file?.stream ? "stream" : room?.videoId ? "youtube" : "file");
   const AudioPlayer = room?.file?.stream ? StreamPlayer : FilePlayer;
   const waiting = room?.playing && now !== null && now < room.anchorServerMs;
   const active = connected && session.clockReady && !commandPending;
@@ -475,13 +475,30 @@ function Room({ id }: { id: string }) {
                 <div className="source-choice" role="group" aria-label="ტრეკის წყარო">
                   <button type="button" disabled={uploading} aria-pressed={sourceTab === "file"}
                     onClick={() => setSource("file")}>აუდიოფაილი</button>
+                  <button type="button" disabled={uploading} aria-pressed={sourceTab === "https"}
+                    onClick={() => setSource("https")}>HTTPS ბმული</button>
                   <button type="button" disabled={uploading} aria-pressed={sourceTab === "youtube"}
                     onClick={() => setSource("youtube")}>YouTube</button>
                   {session.streaming && <button type="button" disabled={uploading} aria-pressed={sourceTab === "stream"}
-                    onClick={() => setSource("stream")}>სტრიმი</button>}
+                    onClick={() => setSource("stream")}>yt-dlp</button>}
                 </div>
                 {sourceTab === "stream" && <p className="status-note">YouTube აუდიო · ჩართეთ ხმა ორივე ტელეფონზე და დაელოდეთ 5-წამიან ბუფერს.</p>}
-                {sourceTab === "file" ? (
+                {sourceTab === "https" ? (
+                  <form className="track-form" onSubmit={event => {
+                    event.preventDefault();
+                    const audioUrl = String(new FormData(event.currentTarget).get("audioUrl")).trim();
+                    if (sendCommand("https", undefined, { audioUrl }))
+                      selection.current = { version: room.version + 1, at: performance.now() };
+                  }}>
+                    <label htmlFor="audio-url">აუდიოფაილის პირდაპირი HTTPS ბმული</label>
+                    <div className="input-line">
+                      <input id="audio-url" name="audioUrl" type="url" required maxLength={4096}
+                        autoComplete="off" spellCheck={false} placeholder="https://example.com/song.mp3" />
+                      <button type="submit" className="btn btn-secondary" disabled={!connected || commandPending}>არჩევა</button>
+                    </div>
+                    <p className="status-note">ორივე ტელეფონზე ჩართეთ ხმა და დაელოდეთ 5-წამიან ბუფერს.</p>
+                  </form>
+                ) : sourceTab === "file" ? (
                   <FileUpload room={room} token={token} busy={uploading} setBusy={setUploading}
                     onStart={() => { selection.current = { version: room.version + 1, at: performance.now() }; }}
                     disabled={!connected || commandPending} />

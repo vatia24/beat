@@ -95,7 +95,7 @@ export default function StreamPlayer(props: Props) {
             failed = true
             const details = info.diagnostics
             if (details) {
-              const reason = details.processes['yt-dlp']?.error ?? details.processes.ffmpeg?.error ?? details.failure
+              const reason = details.processes.https?.error ?? details.processes['yt-dlp']?.error ?? details.processes.ffmpeg?.error ?? details.failure
               setFailure(reason + ' · ' + details.trace)
             }
           }
@@ -259,10 +259,10 @@ export default function StreamPlayer(props: Props) {
   useEffect(() => { actions.current?.tick() }, [props.room.version, props.connected])
 
   return <section className="panel player-panel">
-    <h2 className="panel-title">YouTube · აუდიოსტრიმი</h2>
+    <h2 className="panel-title">{props.room.file?.direct ? 'HTTPS' : 'YouTube'} · აუდიოსტრიმი</h2>
     <p className="status-note">ბუფერშია {view.seconds.toFixed(1)} წმ · სტარტისთვის საჭიროა 5 წმ</p>
     <progress style={{ width: '100%', accentColor: '#20734c' }} max={5} value={Math.min(view.seconds, 5)} />
-    {view.state === 'ERROR' ? <p role="alert" className="error">სტრიმი შეწყდა. {failure && <code>{failure}</code>} მასპინძელმა თავიდან შეარჩიოს ვიდეო ან გამოიყენოს YouTube პლეერი.</p> :
+    {view.state === 'ERROR' ? <p role="alert" className="error">სტრიმი შეწყდა. {failure && <code>{failure}</code>} მასპინძელმა გადაამოწმოს ბმული ან აირჩიოს სხვა ტრეკი.</p> :
       <div className="player-controls">
         {!view.enabled && <button className="btn btn-primary" onClick={() => actions.current?.enable()}>ხმის ჩართვა ამ ტელეფონზე</button>}
         <button className="btn btn-secondary" disabled={!props.room.playing || !view.enabled || !props.connected}

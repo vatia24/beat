@@ -1,5 +1,6 @@
 export interface AudioFileInfo {
   stream?: boolean
+  direct?: boolean
   id: string
   name: string
   mime: string

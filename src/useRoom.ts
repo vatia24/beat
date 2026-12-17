@@ -4,7 +4,7 @@ import { roomSocketUrl } from './endpoints'
 import type { PlaybackSamplePayload, StoredSample } from './sync-diagnostics'
 
 export type { RoomSnapshot } from './protocol'
-export type RoomAction = 'track' | 'catalog' | 'stream' | 'play' | 'pause' | 'end'
+export type RoomAction = 'track' | 'catalog' | 'stream' | 'https' | 'play' | 'pause' | 'end'
 export type Role = 'host' | 'guest'
 export type StartPolicy = 'together' | 'ready'
 
@@ -25,6 +25,7 @@ export interface RosterEntry {
 
 function explainError(code: string) {
   switch (code) {
+    case 'invalid_audio_url': return 'ჩასვი აუდიოფაილის პირდაპირი საჯარო HTTPS ბმული.'
     case 'stream_busy': return 'სტრიმის სერვერი დაკავებულია. ცოტა ხანში ხელახლა სცადე.'
     case 'room_not_found': return 'ოთახი ვერ მოიძებნა. სთხოვე მასპინძელს ახალი ბმული.'
     case 'forbidden': return 'ამ ოთახის მართვა მხოლოდ მასპინძელს შეუძლია.'
@@ -310,7 +311,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
     }
   }, [roomId, hostToken, clearCommand])
 
-  const sendCommand = useCallback((action: RoomAction, videoId?: string, options?: { startPolicy?: StartPolicy; version?: number; catalogId?: string }) => {
+  const sendCommand = useCallback((action: RoomAction, videoId?: string, options?: { startPolicy?: StartPolicy; version?: number; catalogId?: string; audioUrl?: string }) => {
     const ws = socket.current
     const state = snapshot.current
     if (!ws || ws.readyState !== WebSocket.OPEN || !state || !canControl.current || pending.current) return false
@@ -327,6 +328,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
       type: 'command',
       action,
       videoId,
+      ...(action === 'https' ? { audioUrl: options?.audioUrl } : {}),
       ...(action === 'catalog' ? { catalogId: options?.catalogId } : {}),
       version: options?.version ?? state.version,
       requestId,

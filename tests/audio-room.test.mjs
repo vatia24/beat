@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { on, once } from 'node:events';
 import { request } from 'node:http';
 import { PassThrough } from 'node:stream';
+import { audioUrl, publicAddress } from '../server/https-audio.mjs';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
@@ -28,6 +29,35 @@ function pcmWav() {
   return b;
 }
 const wav = pcmWav();
+
+test('HTTPS audio accepts public origins only and validates resolved IPv4', () => {
+  for (const url of ['http://example.org/a', 'https://u:p@example.org/a', 'https://127.1/a',
+    'https://localhost/a', 'https://[::1]/a', 'https://example.org:8080/a']) assert.equal(audioUrl(url), null);
+  for (const ip of ['127.0.0.1', '169.254.169.254', '10.0.0.1', '192.168.0.1', '::1', '100.64.0.1'])
+    assert.equal(publicAddress(ip), false);
+  assert.equal(publicAddress('8.8.8.8'), true);
+});
+
+test('direct link is host-only and never included in shared state', async t => {
+  const pcm = new PassThrough();
+  const { room } = await setup(t, { streamProvider: null, directProvider(url) {
+    assert.equal(url.search, '?key=private');
+    return { pcm, completed: Promise.resolve(true), stop() { pcm.destroy(); } };
+  } });
+  const { join } = await room();
+  const host = await join(true);
+  const guest = await join();
+  const cmd = { type: 'command', action: 'https', requestId: 'link', version: 0,
+    audioUrl: 'https://example.org/music.mp3?key=private' };
+  guest.send(cmd);
+  assert.equal((await guest.take('error')).code, 'forbidden');
+  host.send({ ...cmd, audioUrl: 'http://localhost/a' });
+  assert.equal((await host.take('error')).code, 'invalid_audio_url');
+  host.send(cmd);
+  const state = (await guest.take('state')).room;
+  assert.equal(state.file.direct, true);
+  assert.doesNotMatch(JSON.stringify(state), /private|example.org/);
+});
 
 test('catalog persists across room server restarts and selected audio uses file player', { timeout: 8000 }, async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'beatroom-catalog-'));

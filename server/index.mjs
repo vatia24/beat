@@ -7,7 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AudioRequestError, createAudioStore } from './audio-store.mjs';
 import { loadCatalog } from './catalog.mjs';
-import { startStream, youtubePcm } from './stream.mjs';
+import { startStream, youtubePcm, httpsPcm } from './stream.mjs';
+import { audioUrl } from './https-audio.mjs';
 
 const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
 const roomRoute = /^\/r\/[a-f0-9]{12}\/?$/;
@@ -118,6 +119,7 @@ export function createBeatroomServer({
   audioBudgetBytes,
   catalogDirectory = process.env.AUDIO_CATALOG_DIR,
   streamProvider = process.env.ENABLE_YOUTUBE_STREAM === '1' ? youtubePcm : null,
+  directProvider = httpsPcm,
 } = {}) {
   const rooms = new Map();
   const searchRequests = new Map();
@@ -416,18 +418,22 @@ export function createBeatroomServer({
         room.audio = selected;
         room.state = { ...state, videoId: null, file: selected.file, playing: false,
           anchorMediaSec: 0, anchorServerMs: received };
-      } else if (action === 'stream') {
-        if (!streamProvider || typeof videoId !== 'string' || !videoIdPattern.test(videoId))
+      } else if (action === 'stream' || action === 'https') {
+        const direct = action === 'https';
+        const url = direct ? audioUrl(msg.audioUrl) : null;
+        if (direct && !url) return fail('invalid_audio_url', 'Invalid HTTPS URL', requestId);
+        if (!direct && (!streamProvider || typeof videoId !== 'string' || !videoIdPattern.test(videoId)))
           return fail('invalid_video', 'Invalid stream', requestId);
         if (received - (room.lastStream ?? -Infinity) < 3000 ||
             [...rooms.values()].some(other => other !== room && other.state.file?.stream && !other.audio.failed))
           return fail('stream_busy', 'Stream busy', requestId);
         room.lastStream = received;
         releaseAudio(room);
-        const file = { id: randomBytes(16).toString('hex'), stream: true, name: 'YouTube · ' + videoId, mime: 'audio/pcm', size: 0 };
+        const file = { id: randomBytes(16).toString('hex'), stream: true, direct,
+          name: direct ? 'HTTPS' : 'YouTube · ' + videoId, mime: 'audio/pcm', size: 0 };
         room.state = { ...state, file, videoId: null, playing: false, anchorServerMs: received, anchorMediaSec: 0 };
         const owner = room;
-        room.audio = startStream(streamProvider(videoId), () => {
+        room.audio = startStream(direct ? directProvider(url) : streamProvider(videoId), () => {
           const s = owner.state;
           return s.anchorMediaSec + (s.playing ? Math.max(0, now() - s.anchorServerMs) / 1000 : 0);
         });

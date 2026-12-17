@@ -33,7 +33,7 @@ function makeRow({ room, sample, rtt, age, role, playClick, selection }: Props,
     click?.version === version && firstOutput !== null ? firstOutput - click.at : null
   return {
     localMs, serverMs, role, roomVersion: room.version, trackGeneration: generation,
-    source: room.file?.stream ? 'stream' : room.file ? 'file' : room.videoId ? 'youtube' : 'empty',
+    source: room.file?.direct ? 'https' : room.file?.stream ? 'stream' : room.file ? 'file' : room.videoId ? 'youtube' : 'empty',
     state: data.state, rttMs: rtt, clockAgeMs: age,
     clockOffsetMs: serverMs === null ? null : serverMs - localMs,
     targetSec: target, playerSec: data.position,

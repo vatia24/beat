@@ -336,3 +336,36 @@ test('in-flight reservations are bounded, recover after disconnects, and cannot 
   assert.equal((await put(2)).status, 200);
   assert.equal((await other.put(2)).status, 200);
 });
+
+test('streams distinguish cooldown, capacity, vacant rooms and paused release', { timeout: 8000 }, async t => {
+  const { room } = await setup(t, { directProvider() {
+    const pcm = new PassThrough();
+    return { pcm, completed: Promise.resolve(true), stop() { pcm.destroy(); } };
+  } });
+  const [a,b,c,d] = await Promise.all(Array.from({ length: 4 }, async () => (await room()).join(true)));
+  const cmd = { type: 'command', action: 'https', requestId: 'start', version: 0,
+    audioUrl: 'https://example.org/music.mp3' };
+  a.send(cmd);
+  await a.take('state', 'error');
+  a.send({ ...cmd, version: 1, requestId: 'again' });
+  assert.equal((await a.take('error')).code, 'stream_cooldown');
+  b.send(cmd);
+  await b.take('state', 'error');
+  c.send(cmd);
+  assert.equal((await c.take('error')).code, 'stream_busy');
+  a.ws.close();
+  await once(a.ws, 'close');
+  // Client close may precede server close. Reclaim well before the 30s grace period.
+  for (let attempt = 0; ; attempt++) {
+    c.send(cmd);
+    const result = await c.take('state', 'error');
+    if (result.type === 'state') break;
+    assert.equal(result.code, 'stream_busy');
+    assert.ok(attempt < 20);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  b.send({ type: 'command', action: 'end', version: 1, requestId: 'end' });
+  assert.equal((await b.take('state', 'error')).room.file, null);
+  d.send(cmd);
+  assert.equal((await d.take('state', 'error')).type, 'state');
+});

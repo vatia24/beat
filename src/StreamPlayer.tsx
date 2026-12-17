@@ -41,6 +41,7 @@ export default function StreamPlayer(props: Props) {
 
   useEffect(() => {
     const abort = new AbortController()
+    const requests = new Set<AbortController>()
     const buffers = new Map<number, AudioBuffer>()
     const pending = new Set<number>()
     let context: AudioContext | undefined
@@ -86,6 +87,7 @@ export default function StreamPlayer(props: Props) {
     async function fetchPart(part: string) {
       const now = performance.now()
       const timeout = new AbortController()
+      requests.add(timeout)
       const cancel = () => timeout.abort()
       abort.signal.addEventListener('abort', cancel)
       const timer = window.setTimeout(cancel, 8000)
@@ -118,7 +120,7 @@ export default function StreamPlayer(props: Props) {
         }
         lastResponse = performance.now()
       } catch {
-        if (!abort.signal.aborted) {
+        if (!abort.signal.aborted && requests.has(timeout)) {
           increaseGoal()
           if (part !== 'manifest' && performance.now() >= retryAt) {
             retryAt = performance.now() + retryDelay
@@ -126,6 +128,7 @@ export default function StreamPlayer(props: Props) {
           }
         }
       } finally {
+        requests.delete(timeout)
         clearTimeout(timer)
         abort.signal.removeEventListener('abort', cancel)
       }
@@ -180,6 +183,11 @@ export default function StreamPlayer(props: Props) {
         stableSince = now
         recovery = target + recoveryLead < duration ? target + recoveryLead : target
       }
+      // Pin a future segment while refilling instead of chasing the moving playhead.
+      if (room.playing && server !== null && !clips.length && recovery === null &&
+          target > room.anchorMediaSec + 0.5 && !buffers.has(Math.floor(target * 2))) {
+        recovery = target + recoveryLead < duration ? target + recoveryLead : target
+      }
       if (recovery !== null && server !== null && target >= recovery - 0.2) {
         recoveryLead = Math.min(6, recoveryLead * 1.5)
         recovery = target + recoveryLead < duration ? target + recoveryLead : target
@@ -192,7 +200,7 @@ export default function StreamPlayer(props: Props) {
         goal -= 2
         stableSince = now
       }
-      const enough = seconds >= 5 || (end >= duration && seconds > 0)
+      const enough = seconds >= (recovery === null ? 5 : 2) || (end >= duration && seconds > 0)
       const canPlay = enabled && !document.hidden && !failed && server !== null && (enough || !!clips.length)
       if (ready !== canPlay) {
         ready = canPlay
@@ -275,6 +283,15 @@ export default function StreamPlayer(props: Props) {
 
     function reset() {
       stop()
+      for (const request of requests) request.abort()
+      requests.clear()
+      retryAt = 0
+      retryDelay = 250
+      manifestAt = -Infinity
+      recovery = null
+      recoveryLead = 1.5
+      clock = new OutputClock()
+      enable()
       resyncCount++
       tick()
     }
@@ -311,7 +328,7 @@ export default function StreamPlayer(props: Props) {
     {view.state === 'ERROR' ? <p role="alert" className="error">სტრიმი შეწყდა. {failure && <code>{failure}</code>} მასპინძელმა გადაამოწმოს ბმული ან აირჩიოს სხვა ტრეკი.</p> :
       <div className="player-controls">
         {!view.enabled && <button className="btn btn-primary" onClick={() => actions.current?.enable()}>ხმის ჩართვა ამ ტელეფონზე</button>}
-        <button className="btn btn-secondary" disabled={!props.room.playing || !view.enabled || !props.connected}
+        <button className="btn btn-secondary" disabled={!props.room.playing || !props.connected}
           onClick={() => actions.current?.reset()}>ხელახლა სინქრონიზაცია</button>
       </div>}
     <p className="status-note" role="status">{view.state === 'READY' ? 'მზადაა საერთო სტარტისთვის' :

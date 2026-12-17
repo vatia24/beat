@@ -26,7 +26,8 @@ export interface RosterEntry {
 function explainError(code: string) {
   switch (code) {
     case 'invalid_audio_url': return 'ჩასვი აუდიოფაილის პირდაპირი საჯარო HTTPS ბმული.'
-    case 'stream_busy': return 'სტრიმის სერვერი დაკავებულია. ცოტა ხანში ხელახლა სცადე.'
+    case 'stream_cooldown': return 'ბმულის შეცვლამდე დაელოდე 3 წამს და ისევ სცადე.'
+    case 'stream_busy': return 'ორივე სტრიმი დაკავებულია. ძველ ოთახში დაასრულე სტრიმი ან მოგვიანებით სცადე.'
     case 'room_not_found': return 'ოთახი ვერ მოიძებნა. სთხოვე მასპინძელს ახალი ბმული.'
     case 'forbidden': return 'ამ ოთახის მართვა მხოლოდ მასპინძელს შეუძლია.'
     case 'stale_version': return 'ოთახის მდგომარეობა შეიცვალა. გადაამოწმე და ხელახლა სცადე.'

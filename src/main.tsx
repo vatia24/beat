@@ -515,6 +515,12 @@ function Room({ id }: { id: string }) {
                 />}
               </div>
             )}
+            {isHost && room?.file?.stream && (
+              <button className="btn btn-secondary" disabled={!connected || commandPending}
+                onClick={() => sendCommand("end", undefined, { version: room.version })}>
+                სტრიმის დასრულება ყველასთვის
+              </button>
+            )}
             {room?.file ? (
               <AudioPlayer key={room.file.id} room={room} connected={connected} clockReady={session.clockReady}
                 serverNow={serverNow} onTelemetry={onTelemetry} onReadyChange={onReadyChange}

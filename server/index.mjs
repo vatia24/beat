@@ -136,6 +136,11 @@ export function createBeatroomServer({
     room.readyMembers.clear();
   }
 
+  function expireStream(room) {
+    releaseAudio(room);
+    room.state = { ...room.state, file: null, playing: false, anchorMediaSec: 0, version: room.state.version + 1 };
+  }
+
   function liveReadyCount(room) {
     return Array.from(room.readyMembers).filter(socket => room.members.has(socket) && now() - socket.lastSeenAt < 8000).length;
   }
@@ -424,9 +429,15 @@ export function createBeatroomServer({
         if (direct && !url) return fail('invalid_audio_url', 'Invalid HTTPS URL', requestId);
         if (!direct && (!streamProvider || typeof videoId !== 'string' || !videoIdPattern.test(videoId)))
           return fail('invalid_video', 'Invalid stream', requestId);
-        if (received - (room.lastStream ?? -Infinity) < 3000 ||
-            [...rooms.values()].some(other => other !== room && other.state.file?.stream && !other.audio.failed))
-          return fail('stream_busy', 'Stream busy', requestId);
+        if (received - (room.lastStream ?? -Infinity) < 3000)
+          return fail('stream_cooldown', 'Wait three seconds', requestId);
+        const others = [...rooms.values()].filter(other =>
+          other !== room && other.state.file?.stream && !other.audio.failed);
+        if (others.length >= 2) {
+          const idle = others.find(other => !other.members.size);
+          if (!idle) return fail('stream_busy', 'Stream busy', requestId);
+          expireStream(idle);
+        }
         room.lastStream = received;
         releaseAudio(room);
         const file = { id: randomBytes(16).toString('hex'), stream: true, direct,
@@ -443,7 +454,7 @@ export function createBeatroomServer({
         }
         releaseAudio(room);
         room.state = { ...state, videoId, file: null, playing: false, anchorMediaSec: 0, anchorServerMs: received };
-      } else if (action === 'end' && state.file && state.playing) {
+      } else if (action === 'end' && state.file && (state.playing || state.file.stream)) {
         if (state.file.stream) releaseAudio(room);
         room.state = { ...state, file: state.file.stream ? null : state.file, playing: false, anchorMediaSec: 0, anchorServerMs: received };
       } else if (action === 'play' || action === 'pause') {
@@ -460,10 +471,8 @@ export function createBeatroomServer({
           }
         }
         const elapsed = state.playing ? Math.max(0, received - state.anchorServerMs) / 1000 : 0;
-        const buffered = state.file?.stream && room.readyMembers.size === room.members.size;
-        const lead = buffered ? Math.min(800, startLeadMs) : startLeadMs;
         room.state = { ...state, playing, anchorMediaSec: state.anchorMediaSec + elapsed,
-          anchorServerMs: received + (playing ? lead : 0) };
+          anchorServerMs: received + (playing ? startLeadMs : 0) };
       } else {
         return fail('invalid_command', 'უცნობი ბრძანებაა.', requestId);
       }
@@ -484,8 +493,7 @@ export function createBeatroomServer({
         room.emptySince = now();
         if (room.state.file?.stream) room.streamExpiry = setTimeout(() => {
           if (room.members.size || !room.state.file?.stream) return;
-          releaseAudio(room);
-          room.state = { ...room.state, file: null, playing: false, anchorMediaSec: 0, version: room.state.version + 1 };
+          expireStream(room);
         }, 30000).unref();
       }
       broadcast(room, { type: 'presence', participants: room.members.size, roster: roster(room) });

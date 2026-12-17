@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { streamLog } from './stream-log.mjs'
 import { pipeline } from 'node:stream/promises'
 import { audioBytes } from './https-audio.mjs'
+import { opusSegments } from './opus.mjs'
 
 function decode(log) {
   const decoder = spawn(process.env.FFMPEG_PATH || 'ffmpeg', [
@@ -42,7 +43,7 @@ export function httpsPcm(url) {
 }
 
 const segmentBytes = 24000 * 4
-const ahead = 40
+const ahead = 56
 const retain = 12
 
 export function youtubePcm(videoId) {
@@ -82,6 +83,17 @@ export function youtubePcm(videoId) {
 
 export function startStream(worker, position) {
   const cache = new Map()
+  const compressed = new Map()
+  const encoder = opusSegments()
+  let encoded = 0
+  function store(pcm) {
+    const bytes = encoder.push(pcm)
+    if (bytes) compressed.set(encoded++, bytes)
+    cache.set(index++, pcm)
+    const expired = index - ahead - retain - 1
+    cache.delete(expired)
+    compressed.delete(expired)
+  }
   let index = 0
   let endFrame = null
   let failed = false
@@ -118,11 +130,11 @@ export function startStream(worker, position) {
           filled += copied
           progress = Date.now()
           if (filled === segmentBytes) {
-            cache.set(index++, pending)
+            store(pending)
             if (index === 10) worker.log?.event('buffer_ready', { seconds: 5 })
-            cache.delete(index - ahead - retain - 1)
             pending = Buffer.allocUnsafe(segmentBytes)
             filled = 0
+            if (index % 4 === 0) await delay(0)
           }
         }
       }
@@ -130,10 +142,12 @@ export function startStream(worker, position) {
       if (!await worker.completed) return fail()
       if (filled % 4 || (!index && !filled)) return fail('invalid_pcm')
       endFrame = index * 24000 + filled / 4
-      if (filled) cache.set(index++, pending.subarray(0, filled))
+      if (filled) store(pending.subarray(0, filled))
+      compressed.set(encoded++, encoder.finish())
     } catch {
       if (!released) fail('pcm_read_error')
     } finally {
+      encoder.close()
       clearInterval(watchdog)
     }
   }
@@ -144,21 +158,23 @@ export function startStream(worker, position) {
       released = true
       clearInterval(watchdog)
       cache.clear()
+      compressed.clear()
       worker.stop()
     },
-    serve(response, part) {
+    serve(response, part, opus = false) {
+      const next = opus ? encoded : index
       if (part === 'manifest') {
         response.writeHead(200, { 'Content-Type': 'application/json' })
         return response.end(JSON.stringify({ sampleRate: 48000, channels: 2, frames: 24000,
-          next: index, endFrame, failed, diagnostics: failed ? worker.log?.metrics : undefined }))
+          codec: opus ? 'opus' : 'pcm', next, endFrame, failed, diagnostics: failed ? worker.log?.metrics : undefined }))
       }
       const n = Number(part)
-      const bytes = cache.get(n)
+      const bytes = (opus ? compressed : cache).get(n)
       if (bytes) {
         response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length })
         return response.end(bytes)
       }
-      if (n < index) response.writeHead(410)
+      if (n < next) response.writeHead(410)
       else if (failed) response.writeHead(502)
       else if (endFrame !== null) response.writeHead(416)
       else response.writeHead(204)

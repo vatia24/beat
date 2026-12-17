@@ -3,6 +3,9 @@ import type { RoomSnapshot } from './protocol'
 
 export interface Telemetry {
   underruns?: number
+  recoveries?: number
+  transportBytes?: number
+  goal?: number
   state: string
   position: number | null
   rate?: number
@@ -44,6 +47,8 @@ function makeRow({ room, sample, rtt, age, role, playClick, selection }: Props,
     resyncCount: data.resyncCount ?? 0,
     // Stream underruns count scheduling gaps, not hardware xruns.
     underruns: data.underruns ?? null,
+    recoveries: data.recoveries ?? null, transportBytes: data.transportBytes ?? null,
+    targetBufferSec: data.goal ?? null,
     scheduledAtMs: data.scheduledAt ?? null, firstEstimatedOutputMs: firstOutput,
     playToOutputMs: elapsed(playClick, room.version),
     selectionToOutputMs: elapsed(selection, generation),

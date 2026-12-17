@@ -258,7 +258,7 @@ export function createBeatroomServer({
         if (!allowApi(request, response, origin, ['GET'], 'Content-Type')) return;
         const room = rooms.get(segment[1]);
         if (!room?.state.file?.stream || room.state.file.id !== segment[2]) return respond(response, 404, { error: 'expired' });
-        return room.audio.serve(response, segment[3]);
+        return room.audio.serve(response, segment[3], searchParams.get('codec') === 'opus');
       }
       const audioMatch = pathname.match(audioRoute);
       if (audioMatch) {

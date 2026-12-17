@@ -9,10 +9,14 @@
     "start": "node server/index.mjs",
     "test": "node --test"
   },
-  "engines": { "node": ">=20.11.0" },
+  "engines": {
+    "node": ">=20.11.0"
+  },
   "dependencies": {
     "@fontsource-variable/noto-sans-georgian": "^5.2.0",
     "@fontsource/barlow-condensed": "^5.2.0",
+    "opus-decoder": "0.7.12",
+    "opusscript": "0.1.1",
     "qrcode": "^1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

@@ -142,9 +142,19 @@ test('progressive stream shares one worker, preserves split frames and invalidat
   bytes[96000] = 33;
   pcm.write(bytes.subarray(0, 95999));
   pcm.write(bytes.subarray(95999, 960000));
-  const manifest = await (await get('manifest')).json();
+  let manifest;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    manifest = await (await get('manifest')).json();
+    if (manifest.next >= 10) break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
   assert.equal(manifest.next, 10);
   assert.equal(manifest.endFrame, null);
+  const compressed = await get('1?codec=opus');
+  assert.equal(compressed.status, 200);
+  const segment = Buffer.from(await compressed.arrayBuffer());
+  assert.equal(segment.readUInt16LE(), 24000);
+  assert.ok(segment.length < 24000);
   for (const index of [1, 0, 1]) {
     const response = await get(index);
     assert.equal(response.headers.get('access-control-allow-origin'), frontend);

@@ -7,6 +7,7 @@ export interface Song {
   license?: string
   seconds?: number
   catalogId?: string
+  preview?: boolean
   playable?: boolean
 }
 export type QueueItem = Pick<Song,'id'|'title'|'artist'> & { key: string }

@@ -5,6 +5,7 @@ import { musicLibrary,hostRecord } from '../server/music.mjs'
 test('isolates provider failure and only offers eligible HTTPS tracks for room playback', async () => {
   let calls=0
   const library=musicLibrary(new Map(), async url=>{
+    if (url.includes('archive.org')) return Response.json({response:{docs:[]}})
     calls++
     if (url.includes('audius')) throw Error('timeout')
     const track={title:'Demo', creator:'Artist', license:'by', license_url:'https://creativecommons.org/licenses/by/4.0/',
@@ -25,6 +26,7 @@ test('isolates provider failure and only offers eligible HTTPS tracks for room p
 
 test('Jamendo is optional and restricted Audius tracks stay external',async()=>{
   const lib=musicLibrary(new Map(), async url=>{
+    if(url.includes('archive.org')) return Response.json({response:{docs:[]}})
     if(url.includes('jamendo')) return Response.json({results:[{id:123,name:'Test',audio:'https://example.org/test.mp3',
       license_ccurl:'http://creativecommons.org/licenses/by/3.0/'}]})
     if(url.includes('audius')) return Response.json({data:[{id:'abc',title:'Test',license:'All rights reserved',is_streamable:true,permalink:'/artist/test'}]})
@@ -45,4 +47,23 @@ test('browser fallback validates id, license and link without promoting it into 
   assert.equal(hostRecord(id,{...row,url:'http://localhost'}),undefined)
   assert.equal(hostRecord('ov:other',row),undefined)
   assert.equal(musicLibrary(new Map()).lookup(id),undefined)
+})
+
+test('archive resolves licensed Jamendo records to a playable MP3 and rejects restricted items',async()=>{
+  let restricted=false
+  const metadata={identifier:'jamendo-123',licenseurl:'http://creativecommons.org/licenses/by/3.0/',title:'Album'}
+  const lib=musicLibrary(new Map(),async url=>{
+    if (url.includes('advancedsearch')) return Response.json({response:{docs:[metadata]}})
+    if (url.includes('metadata/')) return Response.json({metadata:{...metadata,'access-restricted-item':restricted},
+      files:[{source:'original',name:'1.mp3',size:32000,title:'Song',length:'60'}]})
+    throw Error()
+  },'')
+  const {results}=await lib.search('demo')
+  assert.equal(results[0].preview,true)
+  assert.equal((await lib.resolve(results[0].id)).title,'Song')
+  assert.equal(lib.lookup(results[0].id).url,'https://archive.org/download/jamendo-123/1.mp3')
+  restricted=true
+  const other=musicLibrary(new Map(),async()=>Response.json({metadata:{...metadata,'access-restricted-item':restricted},
+    files:[{source:'original',name:'1.mp3',size:32000}]}),'')
+  assert.equal(await other.resolve(results[0].id),null)
 })

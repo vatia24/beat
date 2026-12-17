@@ -22,6 +22,7 @@ export function Credit({song}:{song:Song}) {
       {song.link ? <a href={song.link} target="_blank" rel="noreferrer">{song.source} ↗</a> : song.source}
       {song.license && <> · <a href={song.license} target="_blank" rel="noreferrer">
         {song.license.includes('/zero/') ? 'CC0' : 'CC BY'} · Opus</a></>}
+      {song.preview && ' · პირველი MP3'}
       {!!song.seconds && ' · '+Math.floor(song.seconds/60)+':'+String(song.seconds%60).padStart(2,'0')}
     </small>
   </div>

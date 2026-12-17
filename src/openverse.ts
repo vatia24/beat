@@ -22,14 +22,27 @@ function parse(raw: RecordInfo) {
 }
 
 export async function openSearch(q:string, signal:AbortSignal):Promise<Song[]> {
+  const key='beatroom:ov:'+q.toLowerCase()
+  try {
+    const cached=JSON.parse(sessionStorage.getItem(key) || 'null')
+    if (cached?.until>Date.now()) return cached.songs
+  } catch { /* Optional cache */ }
+  let retry = 0
+  try { retry=Number(sessionStorage.getItem('beatroom:ov-retry')) } catch { /* No storage */ }
+  if (retry>Date.now()) throw Error('quota')
   const r=await fetch(endpoint+'?category=music&license=by,cc0&page_size=20&q='+encodeURIComponent(q),{signal})
+  if (r.status===429) {
+    try { sessionStorage.setItem('beatroom:ov-retry',String(Date.now()+1000*(Number(r.headers.get('retry-after')) || 60))) } catch { /* No storage */ }
+  }
   if (!r.ok) throw Error()
   const rows:RecordInfo[]=(await r.json()).results
-  return rows.flatMap(raw=>{
+  const songs = rows.flatMap(raw=>{
     const row=parse(raw)
     return row ? [{id:'ov:'+row.id,title:row.title,artist:row.creator,source:'Openverse · '+row.source,
       link:row.foreign_landing_url,license:row.license_url,seconds:Math.round(row.duration/1000),playable:true}] : []
   })
+  try { sessionStorage.setItem(key,JSON.stringify({songs,until:Date.now()+600000})) } catch { /* Optional cache */ }
+  return songs
 }
 
 export async function openRecord(id:string) {

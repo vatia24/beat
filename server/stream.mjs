@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { resolve, delimiter } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { streamLog } from './stream-log.mjs'
 
 const segmentBytes = 24000 * 4
 const ahead = 40
@@ -8,7 +9,9 @@ const retain = 12
 
 export function youtubePcm(videoId) {
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) throw new Error('Invalid video')
-  const options = { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+  const log = streamLog()
+  log.event('start')
+  const options = { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
   const nativeRender = process.env.RENDER === 'true' && !process.env.BEATROOM_DOCKER
   const env = nativeRender ? {
     ...process.env,
@@ -16,7 +19,7 @@ export function youtubePcm(videoId) {
     PATH: resolve('.media/node_modules/.bin') + delimiter + process.env.PATH,
   } : process.env
   const source = spawn(process.env.STREAM_PYTHON || (nativeRender ? 'python3' : 'python'), [
-    '-m', 'yt_dlp', '--ignore-config', '--no-cache-dir', '--no-playlist',
+    '-m', 'yt_dlp', '--ignore-config', '--no-cache-dir', '--no-playlist', '--no-progress',
     '--socket-timeout', '10', '--retries', '1', '--extractor-retries', '1',
     '--match-filters', '!is_live', '-f', 'bestaudio', '-o', '-',
     'https://www.youtube.com/watch?v=' + videoId
@@ -25,7 +28,10 @@ export function youtubePcm(videoId) {
     '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'pipe',
     '-i', 'pipe:0', '-map', '0:a:0', '-ar', '48000', '-ac', '2',
     '-f', 's16le', 'pipe:1'
-  ], { ...options, stdio: ['pipe', 'pipe', 'ignore'] })
+  ], { ...options, stdio: ['pipe', 'pipe', 'pipe'] })
+  log.observe('yt-dlp', source)
+  log.observe('ffmpeg', decoder)
+  source.stdout.on('data', chunk => log.bytes('sourceBytes', chunk.length))
   function stop() {
     for (const child of [decoder, source]) {
       if (child.exitCode === null && !child.killed) child.kill('SIGKILL')
@@ -35,10 +41,10 @@ export function youtubePcm(videoId) {
     child.on('error', () => { stop(); resolve(false) })
     child.on('close', code => { if (code !== 0) stop(); resolve(code === 0) })
   }))
-  decoder.stdin.on('error', stop)
-  source.stdout.on('error', stop)
+  decoder.stdin.on('error', err => { log.event('decoder_stdin', { code: err.code }); stop() })
+  source.stdout.on('error', err => { log.event('source_stdout', { code: err.code }); stop() })
   source.stdout.pipe(decoder.stdin)
-  return { pcm: decoder.stdout, stop, completed: Promise.all(exits).then(values => values.every(Boolean)) }
+  return { pcm: decoder.stdout, log, stop, completed: Promise.all(exits).then(values => values.every(Boolean)) }
 }
 
 export function startStream(worker, position) {
@@ -49,9 +55,14 @@ export function startStream(worker, position) {
   let released = false
   let progress = Date.now()
   const watchdog = setInterval(() => {
-    if (Date.now() - progress > 45000) fail()
+    if (Date.now() - progress > 45000) fail('no_progress')
   }, 1000).unref()
-  function fail() {
+  function fail(reason = 'pipeline_failed') {
+    if (failed || released) return
+    if (worker.log) {
+      worker.log.metrics.failure = reason
+      worker.log.event('failure', { ...worker.log.metrics, segments: index })
+    }
     failed = true
     clearInterval(watchdog)
     worker.stop()
@@ -61,6 +72,7 @@ export function startStream(worker, position) {
     let filled = 0
     try {
       for await (const chunk of worker.pcm) {
+        worker.log?.bytes('pcmBytes', chunk.length)
         let cursor = 0
         while (cursor < chunk.length) {
           while (!released && !failed && index >= Math.floor(position() * 2) + ahead) {
@@ -74,6 +86,7 @@ export function startStream(worker, position) {
           progress = Date.now()
           if (filled === segmentBytes) {
             cache.set(index++, pending)
+            if (index === 10) worker.log?.event('buffer_ready', { seconds: 5 })
             cache.delete(index - ahead - retain - 1)
             pending = Buffer.allocUnsafe(segmentBytes)
             filled = 0
@@ -81,11 +94,12 @@ export function startStream(worker, position) {
         }
       }
       if (released) return
-      if (!await worker.completed || filled % 4 || (!index && !filled)) return fail()
+      if (!await worker.completed) return fail()
+      if (filled % 4 || (!index && !filled)) return fail('invalid_pcm')
       endFrame = index * 24000 + filled / 4
       if (filled) cache.set(index++, pending.subarray(0, filled))
     } catch {
-      if (!released) fail()
+      if (!released) fail('pcm_read_error')
     } finally {
       clearInterval(watchdog)
     }
@@ -103,7 +117,7 @@ export function startStream(worker, position) {
       if (part === 'manifest') {
         response.writeHead(200, { 'Content-Type': 'application/json' })
         return response.end(JSON.stringify({ sampleRate: 48000, channels: 2, frames: 24000,
-          next: index, endFrame, failed }))
+          next: index, endFrame, failed, diagnostics: failed ? worker.log?.metrics : undefined }))
       }
       const n = Number(part)
       const bytes = cache.get(n)

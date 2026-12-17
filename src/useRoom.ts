@@ -318,7 +318,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
     }
   }, [roomId, hostToken, clearCommand])
 
-  const sendCommand = useCallback((action: RoomAction, videoId?: string, options?: { startPolicy?: StartPolicy; version?: number; catalogId?: string; audioUrl?: string; musicId?: string; queueKey?: string }) => {
+  const sendCommand = useCallback((action: RoomAction, videoId?: string, options?: { startPolicy?: StartPolicy; version?: number; catalogId?: string; audioUrl?: string; record?: object; musicId?: string; queueKey?: string }) => {
     const ws = socket.current
     const state = snapshot.current
     if (!ws || ws.readyState !== WebSocket.OPEN || !state || !canControl.current || pending.current) return false
@@ -334,7 +334,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
     ws.send(JSON.stringify({
       type: 'command',
       action,
-      musicId: options?.musicId, queueKey: options?.queueKey,
+      record: options?.record, musicId: options?.musicId, queueKey: options?.queueKey,
       videoId,
       ...(action === 'https' ? { audioUrl: options?.audioUrl } : {}),
       ...(action === 'catalog' ? { catalogId: options?.catalogId } : {}),

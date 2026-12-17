@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AudioRequestError, createAudioStore } from './audio-store.mjs';
-import { musicLibrary } from './music.mjs';
+import { musicLibrary, hostRecord } from './music.mjs';
 import { loadCatalog } from './catalog.mjs';
 import { startStream, youtubePcm, httpsPcm } from './stream.mjs';
 import { audioUrl } from './https-audio.mjs';
@@ -452,7 +452,7 @@ export function createBeatroomServer({
       if (room.seen.has(requestId)) return send(socket, { type: 'state', room: room.state });
       const state = room.state;
       if (version !== state.version) return fail('stale_version', 'ოთახის მდგომარეობა განახლდა.', requestId, true);
-      const music = msg.musicId && library.lookup(msg.musicId);
+      const music = msg.musicId && (library.lookup(msg.musicId) || hostRecord(msg.musicId,msg.record));
       if (msg.musicId && (!music || !(music.url || music.catalogId) ||
           action !== (music.catalogId ? 'catalog' : 'https')))
         return fail('music_unavailable','Unavailable',requestId);

@@ -12,6 +12,7 @@ import "@fontsource/barlow-condensed/latin-700.css";
 import "./style.css";
 import Library, { Credit, Queue } from './Library'
 import { roomAudio, closeRoomAudio } from './roomAudio'
+import { openRecord } from './openverse'
 import { musicUrl } from './endpoints'
 import type { Song, QueueItem } from './protocol'
 import YouTubePanel from "./YouTubePanel";
@@ -418,6 +419,7 @@ function Room({ id }: { id: string }) {
   const AudioPlayer = room?.file?.stream ? StreamPlayer : FilePlayer;
   const waiting = room?.playing && now !== null && now < room.anchorServerMs;
   const active = connected && session.clockReady && !commandPending;
+  const [unlocked,setUnlocked] = useState(false)
   const [resolving, setResolving] = useState(false)
   const [musicError, setMusicError] = useState('')
   const [auto, setAuto] = useState<number | null>(null)
@@ -428,12 +430,18 @@ function Room({ id }: { id: string }) {
     setMusicError('')
     try {
       void roomAudio().resume().catch(()=>{})
-      const r = await fetch(musicUrl('',song.id),{signal:AbortSignal.timeout(8000)})
-      if (!r.ok) throw Error()
-      const {track} = await r.json()
-      if (!track?.playable || latest.current.room?.version !== room.version) throw Error()
-      if (!sendCommand(track.catalogId ? 'catalog' : 'https',undefined,{
-        musicId:song.id,queueKey:'key' in song ? song.key : undefined,version:room.version
+      const record = await openRecord(song.id).catch(()=>undefined)
+      let catalogId: string | undefined
+      if (!record) {
+        const r = await fetch(musicUrl('',song.id),{signal:AbortSignal.timeout(8000)})
+        if (!r.ok) throw Error()
+        const {track} = await r.json()
+        if (!track?.playable) throw Error()
+        catalogId = track.catalogId
+      }
+      if (latest.current.room?.version !== room.version) throw Error()
+      if (!sendCommand(catalogId ? 'catalog' : 'https',undefined,{
+        record,musicId:song.id,queueKey:'key' in song ? song.key : undefined,version:room.version
       })) throw Error()
       selection.current = {version:room.version+1,at:performance.now()}
       setAuto(room.version+1)
@@ -574,6 +582,14 @@ function Room({ id }: { id: string }) {
               <AudioPlayer key={room.file.id} room={room} connected={connected} clockReady={session.clockReady}
                 serverNow={serverNow} onTelemetry={onTelemetry} onReadyChange={onReadyChange}
                 onPlaybackSample={onPlaybackSample} />
+            ) : room && !room.videoId ? (
+              <div className="panel player-panel">
+                <p role="status">{isHost ? "აირჩიე ტრეკი" : "მასპინძელი არჩევს ტრეკს"}</p>
+                {!isHost && (unlocked ? <small>ხმა ჩართულია ამ ტელეფონზე</small> :
+                  <button className="btn btn-primary" onClick={()=>void roomAudio().resume().then(()=>setUnlocked(true),()=>setUnlocked(false))}>
+                    ხმის ჩართვა ამ ტელეფონზე
+                  </button>)}
+              </div>
             ) : room ? (
               <YouTubePanel
                 room={room}

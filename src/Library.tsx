@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { openSearch } from './openverse'
 import { musicUrl } from './endpoints'
 import type { QueueItem, Song } from './protocol'
 import type { useRoom } from './useRoom'
@@ -61,6 +62,16 @@ export default function Library({session,play,busy}:{session:Session;play:(t:Son
     fetch(musicUrl(query.q),{signal:cancel.signal}).then(async r=>{
       if (!r.ok) throw Error()
       const data = await r.json()
+      if (cancel.signal.aborted) return
+      if (data.failed.includes('Openverse')) {
+        try {
+          const extra = await openSearch(query.q,AbortSignal.any([cancel.signal,AbortSignal.timeout(6500)]))
+          const links = new Set(data.results.map((s:Song)=>s.link))
+          data.results.push(...extra.filter(t=>!links.has(t.link)))
+          data.results.sort((a:Song,b:Song)=>Number(b.playable)-Number(a.playable))
+          data.failed = data.failed.filter((name:string)=>name!=='Openverse')
+        } catch { /* Keep the remaining providers usable. */ }
+      }
       if (cancel.signal.aborted) return
       setResults(data.results)
       setStatus([query.q ? (data.results.length ? 'ოთახში დაკვრა · '+data.results.filter((s:Song)=>s.playable).length : 'ვერ მოიძებნა') : 'სცადე ეს ტრეკები',

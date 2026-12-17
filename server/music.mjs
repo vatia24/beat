@@ -39,6 +39,17 @@ function normalize(provider, t) {
   return item
 }
 
+// Treat a browser-supplied result like a host HTTPS link. Never put it in
+// the server's shared cache or let it override another room's metadata.
+export function hostRecord(id, raw) {
+  if (!raw || typeof raw.id !== 'string' || !/^[a-f0-9-]{36}$/.test(raw.id) ||
+      id !== 'ov:'+raw.id || typeof raw.source !== 'string' || raw.source.length>40 ||
+      typeof raw.title !== 'string' || typeof raw.creator !== 'string' ||
+      typeof raw.duration !== 'number' || !raw.title || typeof raw.license_url !== 'string') return
+  const track = normalize('ov', {...raw,user:undefined,artist_name:undefined})
+  if (track.url) return track
+}
+
 export function musicLibrary(catalog, fetcher = fetch, key = process.env.JAMENDO_CLIENT_ID) {
   const items = new Map(), searches = new Map()
   const local = () => [...catalog.values()].map(({file}) => ({

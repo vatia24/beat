@@ -473,6 +473,8 @@ function Room({ id }: { id: string }) {
     if (room.playing) {
       sendCommand("pause");
     } else if (sendCommand("play", undefined, { startPolicy })) {
+      // On a narrow screen the transport can be a full viewport below the iframe.
+      if (room.videoId) document.querySelector(".player-stage")?.scrollIntoView({ block: "center", behavior: "instant" });
       playClick.current = { version: room.version + 1, at: performance.now() };
     }
   }
@@ -605,7 +607,7 @@ function Room({ id }: { id: string }) {
                   </button>)}
               </div>
             ) : room ? (
-              <YouTubePanel
+              <YouTubePanel group={session.group} reportYoutube={session.reportYoutube}
                 room={room}
                 role={role}
                 connected={connected}
@@ -698,7 +700,7 @@ function Room({ id }: { id: string }) {
               </p>
               {(room?.file || room?.videoId) && <p className="baseline">{room.file
                 ? "ავტომატური კორექცია ჩართულია"
-                : "YouTube-ზე კორექცია მხოლოდ ხელით სინქრონიზაციისას მუშაობს"}</p>}
+                : "YouTube-ის პლეერთან შეგიძლია დიდი აცდენის ავტომატური გასწორების ჩართვა ან გამორთვა."}</p>}
               {room && <Diagnostics room={room} sample={sample} rtt={session.rtt}
                 age={session.sampleAge(sample.localMs)} role={role}
                 playClick={playClick.current} selection={selection.current} />}

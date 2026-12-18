@@ -28,3 +28,15 @@ test('persistent large error seeks at most once per 30 seconds', () => {
   assert.equal(seeks.length, 1)
   assert.ok(seeks[0] >= 8)
 })
+
+test('group mode ignores common lag but corrects persistent relative lag', () => {
+  const sync = new YouTubeAutoSync()
+  const seeks = []
+  for (let t = 0; t < 22000; t += 350) {
+    const target = t / 1000 - 0.7
+    const seek = sync.sample(t, target, target - (t < 12000 ? 0.04 : 0.4), 240, 0.25)
+    if (seek !== null) seeks.push(t)
+  }
+  assert.equal(seeks.length, 1)
+  assert.ok(seeks[0] > 12000)
+})

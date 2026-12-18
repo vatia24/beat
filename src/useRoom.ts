@@ -8,7 +8,18 @@ export type RoomAction = 'track' | 'catalog' | 'stream' | 'https' | 'play' | 'pa
 export type Role = 'host' | 'guest'
 export type StartPolicy = 'together' | 'ready'
 
+export interface YoutubeGroup {
+  type: 'youtubeGroup'
+  version: number
+  at: number
+  count: number
+  median: number
+  reference: number
+  follow: boolean
+}
+
 type ServerMessage =
+  | YoutubeGroup
   | { type: 'queue'; queue: QueueItem[] }
   | { type: 'welcome'; queue?: QueueItem[]; room: RoomSnapshot; role: Role; participants: number; participantId: string; streaming?: boolean; roster: RosterEntry[] }
   | { type: 'state'; room: RoomSnapshot }
@@ -42,6 +53,12 @@ function explainError(code: string) {
 }
 
 export function useRoom(roomId: string, hostToken: string | null) {
+  const [group, setGroup] = useState<YoutubeGroup | null>(null)
+  const reportYoutube = useCallback((version: number, videoId: string, at: number, position: number, corrections: number) => {
+    const ws = socket.current
+    if (ws?.readyState === WebSocket.OPEN && !ws.bufferedAmount)
+      ws.send(JSON.stringify({ type: 'youtubeSample', version, videoId, at, position, corrections }))
+  }, [])
   const [room, setRoom] = useState<RoomSnapshot | null>(null)
   const [role, setRole] = useState<Role>('guest')
   const [connected, setConnected] = useState(false)
@@ -189,6 +206,9 @@ export function useRoom(roomId: string, hostToken: string | null) {
         let message: ServerMessage
         try { message = JSON.parse(event.data) as ServerMessage } catch { return }
         switch (message.type) {
+          case 'youtubeGroup':
+            if (message.version === snapshot.current?.version) setGroup(message)
+            break
           case 'queue': setQueue(message.queue); break
           case 'welcome':
             setQueue(message.queue || [])
@@ -361,7 +381,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
       socket.current.send(JSON.stringify({type:'nextRecord',id,record}))
   },[])
   return {
-    sendNextRecord, queue, editQueue,
+    group, reportYoutube, sendNextRecord, queue, editQueue,
     room,
     role,
     connected,

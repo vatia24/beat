@@ -8,6 +8,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { AudioRequestError, createAudioStore } from './audio-store.mjs';
 import { musicLibrary, hostRecord } from './music.mjs';
 import { loadCatalog } from './catalog.mjs';
+import { youtubeGroup } from './youtube-group.mjs'
 import { startStream, youtubePcm, httpsPcm } from './stream.mjs';
 import { audioUrl } from './https-audio.mjs';
 
@@ -336,7 +337,8 @@ export function createBeatroomServer({
         if (searchRequests.size > 4096) searchRequests.clear();
         searchRequests.set(address, now());
         const params = new URLSearchParams({ part: 'snippet', type: 'video', maxResults: musicOnly ? '25' : '8', q: query,
-          ...(musicOnly ? {videoCategoryId:'10',videoEmbeddable:'true',videoSyndicated:'true'} : {}),
+          videoEmbeddable:'true', videoSyndicated:'true',
+          ...(musicOnly ? {videoCategoryId:'10'} : {}),
           key: process.env.YOUTUBE_API_KEY });
         const upstream = await fetch(`https://www.googleapis.com/youtube/v3/search?${params}`, {
           signal: AbortSignal.timeout(8000),
@@ -484,6 +486,12 @@ export function createBeatroomServer({
         if (room.state.file) send(socket, readiness(room));
         if (isNew) broadcast(room, { type: 'presence', participants: room.members.size, roster: roster(room) }, socket);
         return;
+      }
+      if (msg.type === 'youtubeSample') {
+        if (!room) return
+        const result = youtubeGroup(room, socket, msg, received)
+        if (result) send(socket, result)
+        return
       }
       if (msg.type === 'playbackSample') {
         if (!room) return;

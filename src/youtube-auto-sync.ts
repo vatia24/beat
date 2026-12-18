@@ -10,7 +10,7 @@ export class YouTubeAutoSync {
     this.started = -Infinity
   }
 
-  sample(at: number, target: number, position: number, duration: number): number | null {
+  sample(at: number, target: number, position: number, duration: number, threshold = 0.65): number | null {
     if (this.started === -Infinity) this.started = at
     if (at - this.started < 8000 || at - this.lastSeek < 30000 ||
       !Number.isFinite(target) || !Number.isFinite(position) ||
@@ -20,7 +20,7 @@ export class YouTubeAutoSync {
     if (this.readings.length < 3 || at - this.readings[0].at < 1500) return null
     const errors = this.readings.map(r => r.error).sort((a, b) => a - b)
     const middle = errors[Math.floor(errors.length / 2)]
-    if (Math.abs(middle) < 0.65 || errors.at(-1)! - errors[0] > 0.25) return null
+    if (Math.abs(middle) < threshold || errors.at(-1)! - errors[0] > 0.25) return null
     this.lastSeek = at
     this.readings = []
     this.started = at

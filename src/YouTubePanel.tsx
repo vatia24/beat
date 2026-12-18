@@ -12,6 +12,8 @@ export interface YouTubeTelemetry {
 }
 
 interface PanelProps {
+  group: import('./useRoom').YoutubeGroup | null;
+  reportYoutube: ReturnType<typeof import('./useRoom').useRoom>['reportYoutube'];
   room: RoomSnapshot;
   serverNow: () => number | null;
   role: "host" | "guest";
@@ -56,6 +58,8 @@ function ActivePlayer(props: PanelProps & {
   const awaitingNativePlay = useRef(false);
   const pending = useRef<number | undefined>(undefined);
   const manual = useRef<YouTubeResync | null>(null);
+  const corrections = useRef(0);
+  const lastSent = useRef(-Infinity);
   const automatic = useRef(new YouTubeAutoSync());
   const [autoSync, setAutoSync] = useState(true);
   const autoSyncEnabled = useRef(autoSync);
@@ -279,7 +283,7 @@ function ActivePlayer(props: PanelProps & {
       const { room, connected, serverNow } = latest.current;
       const p = player.current;
       const now = serverNow();
-      if (!autoSyncEnabled.current || manual.current || !p || !ready.current || !connected || !room.playing ||
+      if (manual.current || !p || !ready.current || !connected || !room.playing ||
           applied.current !== room.version || held.current || awaitingNativePlay.current ||
           !sufficientlyVisible(stage.current) || now === null || now < room.anchorServerMs ||
           p.getPlayerState() !== 1 || p.getPlaybackRate() !== 1) {
@@ -287,10 +291,22 @@ function ActivePlayer(props: PanelProps & {
         return;
       }
       const target = room.anchorMediaSec + (now - room.anchorServerMs) / 1000;
-      const seek = automatic.current.sample(performance.now(), target, p.getCurrentTime(), p.getDuration());
+      const position = p.getCurrentTime();
+      const local = performance.now();
+      if (local - lastSent.current >= 600) {
+        lastSent.current = local;
+        latest.current.reportYoutube(room.version, latest.current.videoId, now, position, corrections.current);
+      }
+      const g = latest.current.group;
+      if (!autoSyncEnabled.current || !g?.follow || g.version !== room.version || now - g.at > 2000) {
+        automatic.current.reset();
+        return;
+      }
+      const seek = automatic.current.sample(local, target + g.reference, position, p.getDuration(), 0.25);
       if (seek !== null) {
+        corrections.current++;
         p.seekTo(seek, true);
-        setNotice('შესამჩნევი ჩამორჩენა გასწორდა. YouTube-ის სინქრონიზაცია მიახლოებითია.');
+        setNotice('ჯგუფთან გასასწორებლად პლეერს გადახვევა მოვთხოვეთ. YouTube-ის სინქრონიზაცია მიახლოებითია.');
       }
     }, 350);
     const visible = new IntersectionObserver(() => reconcile(), { threshold: [0, 0.5, 0.51, 1] });
@@ -329,6 +345,7 @@ function ActivePlayer(props: PanelProps & {
   }, [props.room.version, props.connected, props.optedIn, props.role, reconcile, cancel, finishManual]);
 
   function enable() {
+    stage.current?.scrollIntoView({ block: "center", behavior: "instant" });
     props.optIn();
     player.current?.unMute();
     reconcile("join");
@@ -369,6 +386,10 @@ function ActivePlayer(props: PanelProps & {
     tickManual();
   }
 
+  const g = props.group;
+  const now = props.serverNow();
+  const fresh = props.connected && props.room.playing && g && g.version === props.room.version &&
+    now !== null && now - g.at <= 2000;
   return <>
     <div className="player-stage" ref={stage} />
     <div className="player-controls">
@@ -379,6 +400,7 @@ function ActivePlayer(props: PanelProps & {
         (!props.optedIn && props.role !== "host")} onClick={resync}>{checking ? "პოზიცია მოწმდება…" : "ხელახლა სინქრონიზაცია"}</button>
       {fault && <button className="btn btn-secondary" onClick={() => setGeneration(n => n + 1)}>პლეერის თავიდან ჩატვირთვა</button>}
     </div>
+    {fresh && <p className="status-note">აქტიური პლეერები {g.count} · ჯგუფის მედიანა ოთახის საათთან {Math.round(g.median * 1000)} ms · ავტომატური გადახვევები {corrections.current}</p>}
     <p className="status-note" role="status">{fault || notice}</p>
     <p className="status-note">YouTube-ის ხილული პლეერი. სინქრონიზაცია მიახლოებითია.</p>
   </>;

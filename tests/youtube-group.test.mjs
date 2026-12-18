@@ -1,0 +1,43 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { youtubeGroup } from '../server/youtube-group.mjs'
+
+function fixture(){
+  const [guest,host,third,fourth] = [{},{},{},{}]
+  const room={members:new Set([guest,host,third,fourth]), sockets:new Map([[host,{role:'host'}]]),
+    state:{videoId:'music',version:4,playing:true,anchorServerMs:1000,anchorMediaSec:10}}
+  const sample=(socket,offset,at=3000,delay=50,extra={})=>youtubeGroup(room,socket,
+    {videoId:'music',version:4,at,position:10+(at-1000)/1000+offset,...extra},at+delay)
+  return {guest,host,third,fourth,room,sample}
+}
+
+test('pair compares signed offsets at different capture times and only guest follows',()=>{
+  const {guest,host,sample}=fixture()
+  assert.equal(sample(guest,-1).follow,false)
+  const pair=sample(host,-0.5,3250,130)
+  assert.equal(pair.median,-0.75)
+  assert.equal(pair.follow,false)
+  const next=sample(guest,-1,3750)
+  assert.equal(next.reference,-0.5)
+  assert.equal(next.follow,true)
+})
+test('median rejects a single outlier and supports even groups',()=>{
+  const {guest,host,third,fourth,sample}=fixture()
+  sample(guest,-0.75)
+  sample(host,-0.5)
+  const g=sample(third,5)
+  assert.equal(g.reference,-0.5)
+  assert.equal(g.follow,true)
+  assert.equal(sample(fourth,-1).reference,-0.625)
+})
+test('expired, stale, invalid and burst samples cannot steer the group',()=>{
+  const {guest,host,third,fourth,room,sample}=fixture()
+  sample(guest,-1)
+  assert.equal(sample(guest,0,3100),undefined)
+  assert.equal(sample(host,0,3300,0,{version:3}),undefined)
+  assert.equal(sample(third,NaN),undefined)
+  assert.equal(sample(fourth,-1,3100,1800),undefined)
+  assert.equal(sample(host,-1,5200).count,1)
+  room.state.playing=false
+  assert.equal(sample(host,0,6000),undefined)
+})

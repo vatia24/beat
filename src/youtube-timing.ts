@@ -121,7 +121,7 @@ export class RatePulse {
   plan(now:number, errorMs:number, rates:number[], fine = false){
     if (!Number.isFinite(errorMs)) { this.reset(); return }
     this.evaluate(now,errorMs)
-    if (now < this.next || Math.abs(errorMs)<(fine ? 14 : 24) || Math.abs(errorMs)>=120) {
+    if (now < this.next || Math.abs(errorMs)<(fine ? 9 : 24) || Math.abs(errorMs)>=120) {
       this.samples = []
       return
     }
@@ -133,6 +133,8 @@ export class RatePulse {
     const a = this.samples.slice(-n).sort((x,y)=>x-y)
     if (a[n-1]-a[0] > (small ? 9 : 22)) return
     const midpoint = a[Math.floor(n/2)]
+    // Gate on the median, not on the noisiest individual observation.
+    if (small && Math.abs(midpoint) < 14) return
     const rate = rates.filter(r => r >= 0.75 && r <= 1.25 && (1-r)*midpoint>0)
       .sort((x,y)=>Math.abs(x-1)-Math.abs(y-1))[0]
     if (!rate) return

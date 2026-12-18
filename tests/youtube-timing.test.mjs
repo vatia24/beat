@@ -77,3 +77,10 @@ test('alternating 40/48 ms buffers do not repeatedly switch compensation on and 
   for(const n of [48,40,40,48,40,48,48,48,48,48]) assert.equal(e.read(n),locked)
   assert.equal(e.read(70),null)
 })
+
+test('a 13ms reading does not mask a persistent 16ms error',()=>{
+  const p=new RatePulse()
+  const attempts=[16,15,17,13,16,15,17,15,16].map((x,i)=>p.plan(i*350,x,[0.75,1],true))
+  assert.ok(attempts.slice(0,8).every(x=>x===undefined))
+  assert.equal(attempts[8].rate,0.75)
+})

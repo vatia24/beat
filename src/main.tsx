@@ -664,7 +664,7 @@ function Room({ id }: { id: string }) {
               </div>
             ) : room ? (
               <>
-              <YouTubePanel group={session.group} reportYoutube={session.reportYoutube}
+              <YouTubePanel startShift={session.startShift} group={session.group} reportYoutube={session.reportYoutube}
                 room={room}
                 armed={unlocked}
                 onArm={()=>setUnlocked(true)}

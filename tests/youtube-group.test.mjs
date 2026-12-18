@@ -81,3 +81,23 @@ test('unknown latency never acts like a zero-latency device and differential is 
   assert.equal(sample(guest,0,4000,0,{outputMs:null}).reference,0)
   assert.equal(sample(guest,0,4500,0,{outputMs:500}).reference,0)
 })
+
+test('countdown compares output estimates before play without contaminating playback',()=>{
+  const {host,guest,sample,room}=fixture()
+  const prepare=(peer,at,outputMs)=>sample(peer,0,at,0,{position:null,outputMs})
+  assert.equal(prepare(guest,100,60),undefined)
+  prepare(host,130,10)
+  assert.equal(prepare(guest,320,60).shiftMs,50)
+  assert.equal(prepare(guest,530,95).shiftMs,60)
+  assert.equal(guest.youtube,undefined)
+  room.state.version++
+  assert.equal(prepare(guest,800,60),undefined)
+})
+test('fast reports are bounded and return to normal after startup',()=>{
+  const {guest,sample}=fixture()
+  assert.ok(sample(guest,0,1200))
+  assert.equal(sample(guest,0,1300),undefined)
+  assert.ok(sample(guest,0,1400))
+  assert.ok(sample(guest,0,8000))
+  assert.equal(sample(guest,0,8200),undefined)
+})

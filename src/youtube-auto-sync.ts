@@ -9,7 +9,7 @@ export class YouTubeAutoSync {
   reset() { this.readings = [] }
 
   sample(at: number, target: number, position: number, duration: number,
-         version = 0, referenceAt = at, threshold = 0.12): number | null {
+         version = 0, referenceAt = at, threshold = 0.12, startup = false): number | null {
     if (version !== this.version) {
       this.version = version
       this.seeks = 0
@@ -26,7 +26,7 @@ export class YouTubeAutoSync {
     if (last && (at - last.at > 850 || Math.sign(error) !== Math.sign(last.error))) this.reset()
     this.readings.push({ at, error, referenceAt })
     this.readings = this.readings.slice(-5)
-    if (this.readings.length < 4 || at - this.readings[0].at < 950 ||
+    if (this.readings.length < 4 || at - this.readings[0].at < (startup ? 285 : 950) ||
         referenceAt <= this.readings[0].referenceAt) return null
     const errors = this.readings.map(r => r.error)
     if (Math.max(...errors) - Math.min(...errors) > 0.08) return null

@@ -34,7 +34,7 @@ export class YouTubeTiming {
     if (!p) return
     const elapsed = now - p.time
     if (p.version !== version || elapsed > 4200) return this.cancel()
-    if (elapsed < 1100) return
+    if (elapsed < (p.kind === "seek" ? 1100 : 650)) return
     const delay = elapsed - 1000 * (position - p.requested)
     if (!Number.isFinite(delay) || delay < 0 || delay > (p.kind === 'seek' ? 350 : 950)) return this.cancel()
     p.samples.push(delay)
@@ -78,6 +78,11 @@ export class OutputEstimate {
 export class RatePulse {
   private samples:number[] = []
   private next = 0
+  private startupAttempts = 0
+  // Initial prior from paired Chrome trials. Re-estimate from settled progress
+  // in media milliseconds, so an overshoot also informs the opposite direction.
+  private switchLossMs = 15
+  private firstReference = -Infinity
   private trial?: { at:number; error:number; rate:number; duration:number; after:number[] }
   private penalties = new Map<number,number>()
   private failures = 0
@@ -90,6 +95,7 @@ export class RatePulse {
   restart(){
     this.reset()
     this.next = 0
+    this.startupAttempts = 0
     this.failures = 0
     this.penalties.clear()
   }
@@ -111,6 +117,8 @@ export class RatePulse {
     const after = (a[1]+a[2])/2
     const lost = trial.duration - (after-trial.error)/(trial.rate-1)
     this.penalties.set(trial.rate, Math.max(-80, Math.min(140, lost)))
+    const lossMs = lost * (trial.rate-1)
+    if (Math.abs(lossMs) <= 45) this.switchLossMs = Math.max(0, Math.min(28, lossMs))
     this.failures = Math.abs(after) > Math.abs(trial.error)-6 ? this.failures+1 : 0
     if (this.failures >= 2) {
       this.next = now + 45000
@@ -118,18 +126,20 @@ export class RatePulse {
     }
   }
 
-  plan(now:number, errorMs:number, rates:number[], fine = false){
+  plan(now:number, errorMs:number, rates:number[], fine = false, startupReference?:number){
     if (!Number.isFinite(errorMs)) { this.reset(); return }
     this.evaluate(now,errorMs)
     if (now < this.next || Math.abs(errorMs)<(fine ? 9 : 24) || Math.abs(errorMs)>=120) {
       this.samples = []
       return
     }
+    const startup = startupReference != null && this.startupAttempts < 2
+    if (startup && !this.samples.length) this.firstReference = startupReference
     this.samples.push(errorMs)
     this.samples = this.samples.slice(-9)
     const small = Math.abs(errorMs) < 24
-    const n = small ? 9 : 5
-    if (this.samples.length < n) return
+    const n = startup ? (small ? 6 : 4) : (small ? 9 : 5)
+    if (this.samples.length < n || (startup && startupReference <= this.firstReference)) return
     const a = this.samples.slice(-n).sort((x,y)=>x-y)
     if (a[n-1]-a[0] > (small ? 9 : 22)) return
     const midpoint = a[Math.floor(n/2)]
@@ -138,10 +148,14 @@ export class RatePulse {
     const rate = rates.filter(r => r >= 0.75 && r <= 1.25 && (1-r)*midpoint>0)
       .sort((x,y)=>Math.abs(x-1)-Math.abs(y-1))[0]
     if (!rate) return
-    this.next = now + 6000
+    if (startup) this.startupAttempts++
+    this.next = now + (startup && this.startupAttempts < 2 ? 1650 : 6000)
     this.samples = []
     const penalty = this.penalties.get(rate) ?? 0
-    const duration = Math.max(40, Math.min(280, Math.round(0.68*Math.abs(midpoint/(1-rate))+penalty)))
+    const idealMs = startup
+      ? (0.96*midpoint - this.switchLossMs)/(1-rate)
+      : 0.68*Math.abs(midpoint/(1-rate)) + penalty
+    const duration = Math.max(40, Math.min(startup ? 320 : 280, Math.round(idealMs)))
     this.trial = {at:now,error:midpoint,rate,duration,after:[]}
     return {rate, duration}
   }

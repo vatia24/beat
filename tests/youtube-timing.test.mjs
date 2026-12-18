@@ -84,3 +84,20 @@ test('a 13ms reading does not mask a persistent 16ms error',()=>{
   assert.ok(attempts.slice(0,8).every(x=>x===undefined))
   assert.equal(attempts[8].rate,0.75)
 })
+
+test('launch waits for independent reports and factors in switching loss',()=>{
+  const attempt=(error,stale=false)=>{
+    const p=new RatePulse()
+    return [0,100,200,300].map(t=>p.plan(t,error,[0.75,1,1.25],true,stale?0:t)).at(-1)
+  }
+  assert.equal(attempt(50,true),undefined)
+  assert.deepEqual(attempt(50),{rate:0.75,duration:132})
+  assert.deepEqual(attempt(-50),{rate:1.25,duration:252})
+  assert.equal(attempt(-6),undefined)
+})
+test('learn launch delay before the first fast correction',()=>{
+  const t=new YouTubeTiming()
+  t.begin('start',1,0,0)
+  for(const elapsed of [650,750,850,950]) t.observe(1,elapsed,(elapsed-420)/1000)
+  assert.equal(t.lead('start'),420)
+})

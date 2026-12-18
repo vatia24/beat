@@ -6,10 +6,24 @@ function median(points, select = p => p.youtube.offset) {
 
 export function youtubeGroup(room, socket, msg, now) {
   const s = room.state
-  if (!s.videoId || !s.playing || msg.version !== s.version || msg.videoId !== s.videoId ||
-      now - (socket.lastYoutubeAt ?? -Infinity) < 450) return
-  socket.lastYoutubeAt = now
+  if (!s.videoId || !s.playing || msg.version !== s.version || msg.videoId !== s.videoId) return
   const { at, position } = msg
+  const outputMs = Number.isInteger(msg.outputMs) && msg.outputMs >= 1 && msg.outputMs <= 100
+    ? msg.outputMs : null
+  // During countdown only the host is a reference. No invented playhead samples.
+  if (position === null && now < s.anchorServerMs) {
+    if (now - (socket.lastPrepareAt ?? -Infinity) < 150) return
+    socket.lastPrepareAt = now
+    socket.youtubePrepare = { version:s.version, outputMs }
+    const host = [...room.members].find(p => room.sockets.get(p)?.role === 'host')
+    const ref = host?.youtubePrepare
+    if (host === socket || ref?.version !== s.version || outputMs == null) return
+    return { type:'youtubePrepare', version:s.version, outputMs,
+      shiftMs:ref.outputMs == null ? 0 : Math.max(-60, Math.min(60,outputMs-ref.outputMs)) }
+  }
+  const interval = now - s.anchorServerMs < 6000 ? 145 : 450
+  if (now - (socket.lastYoutubeAt ?? -Infinity) < interval) return
+  socket.lastYoutubeAt = now
   if (!Number.isFinite(at) || now - at > 1500 || at - now > 250 || at < s.anchorServerMs ||
       !Number.isFinite(position) || position < 0) return
   // Compare signed offsets at each client's measurement time, never receipt time.
@@ -19,8 +33,6 @@ export function youtubeGroup(room, socket, msg, now) {
   const offset = position - trim/1000 - (s.anchorMediaSec + (at - s.anchorServerMs) / 1000)
   // A stalled device can request a reference even if its own sample is unusable.
   const correcting = msg.correcting === true || Math.abs(offset) > 30
-  const outputMs = Number.isInteger(msg.outputMs) && msg.outputMs >= 1 && msg.outputMs <= 100
-    ? msg.outputMs : null
   socket.youtube = { version: s.version, offset, at, correcting, outputMs, trim }
   const active = []
   for (const peer of room.members) {

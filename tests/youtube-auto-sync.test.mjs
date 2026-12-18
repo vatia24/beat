@@ -60,3 +60,10 @@ test('a stale group reply, unstable readings or a pause cannot cause an early se
   assert.equal(sync.sample(8100,10,11,120,2,8100),null)
   assert.equal(sync.sample(8450,10,11,120,2,8450),10)
 })
+
+test('launch seeks a large persistent error early only with fresh references',()=>{
+  const s=new YouTubeAutoSync()
+  for(const at of [0,100,200,300]) assert.equal(s.sample(at,2,2.5,180,1,0,.08,true),null)
+  assert.equal(s.sample(400,2,2.5,180,1,200,.08,true),2)
+  assert.equal(s.sample(500,2,2.5,180,1,400,.08,true),null)
+})

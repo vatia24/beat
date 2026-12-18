@@ -58,12 +58,19 @@ export class OutputEstimate {
       this.readings = []
       return this.stable = null
     }
+    // Chrome can alternate between adjacent hardware buffer sizes (e.g.
+    // 40/48 ms). Hold a lock across that jitter, but drop it on route jumps.
+    if (this.stable != null && Math.abs(ms - this.stable) > 12) {
+      this.stable = null
+      this.readings = []
+    }
     this.readings.push(ms)
     this.readings = this.readings.slice(-5)
     if (this.readings.length < 5) return null
     const a = [...this.readings].sort((a,b) => a-b)
-    if (a[4]-a[0] > 5) return this.stable = null
-    if (this.stable == null || Math.abs(a[2]-this.stable) >= 3) this.stable = Math.round(a[2])
+    if (a[4]-a[0] > 10) return this.stable = null
+    const center = Math.round((a[1]+a[2]+a[3])/3)
+    if (this.stable == null || Math.abs(center-this.stable) > 8) this.stable = center
     return this.stable
   }
 }

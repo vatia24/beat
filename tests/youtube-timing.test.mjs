@@ -68,3 +68,12 @@ test('fine adjustment needs nine consistent readings and ignores near-zero jitte
   for(let i=12;i<20;i++) assert.equal(sample(i,-17),undefined)
   assert.equal(sample(20,-17).rate,1.25)
 })
+
+test('alternating 40/48 ms buffers do not repeatedly switch compensation on and off',()=>{
+  const e=new OutputEstimate()
+  for(const n of [48,48,40,48]) assert.equal(e.read(n),null)
+  const locked=e.read(40)
+  assert.ok(locked >= 40 && locked <= 48)
+  for(const n of [48,40,40,48,40,48,48,48,48,48]) assert.equal(e.read(n),locked)
+  assert.equal(e.read(70),null)
+})

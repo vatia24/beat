@@ -16,7 +16,7 @@ export class YouTubeResync {
   private settleUntil = 0;
   private readonly expires: number;
 
-  constructor(readonly roomVersion: number, started: number) {
+  constructor(readonly roomVersion: number, started: number, private readonly lead = 0) {
     this.expires = started + 12_000;
   }
 
@@ -45,7 +45,7 @@ export class YouTubeResync {
     if (this.seeks === 2 || (this.seeks === 1 && Math.abs(residual) > maxCompensationSec)) {
       return { kind: "finish", message: measured + " გასწორება სრულად ვერ მოხერხდა. განმეორებითი გადახვევები შეწყდა." };
     }
-    const destination = Math.max(0, target - (this.seeks === 1 ? residual : 0));
+    const destination = Math.max(0, target + this.lead - (this.seeks === 1 ? residual : 0));
     if (duration > 0 && destination >= duration) {
       return { kind: "finish", message: "ოთახის სამიზნე ვიდეოს ბოლოს გასცდა. მასპინძელს შეუძლია სიმღერის თავიდან დაწყება." };
     }

@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import ts from 'typescript'
+
+const source = await readFile(new URL('../src/youtube-timing.ts', import.meta.url), 'utf8')
+const { outputText } = ts.transpileModule(source, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
+})
+const { RatePulse, YouTubeTiming } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
+
+test('start, resume and seek learn independent settled delays', () => {
+  const t = new YouTubeTiming()
+  for (const [kind, delay] of [['start',610], ['resume',320], ['seek',106]]) {
+    t.begin(kind, 2, 3000, 10)
+    for (const elapsed of [150,1100,1450,1800,2150]) t.observe(2,3000+elapsed,10+(elapsed-delay)/1000)
+  }
+  assert.deepEqual(['start','resume','seek'].map(k=>t.lead(k)),[610,320,106])
+})
+test('stale versions, buffering and unstable readings cannot poison timing', () => {
+  const t = new YouTubeTiming()
+  const initial = t.lead('start')
+  for(const [v,delay] of [[3,610],[2,1400],[2,610]]){
+    t.begin('start',2,0,0)
+    for (const elapsed of [1100,1450,1800,2150]) t.observe(v,elapsed,(elapsed-delay+(elapsed===1800?100:0))/1000)
+  }
+  assert.equal(t.lead('start'),initial)
+})
+test('rate pulse follows stable signed drift with a cooldown, bound and supported rates only',()=>{
+  const p = new RatePulse()
+  const rates = [0.5,0.75,1,1.25,1.5]
+  const run=(t,error,r=rates)=>Array.from({length:5},(_,i)=>p.plan(t+i*350,error,r)).at(-1)
+  assert.equal(run(0,20),undefined)
+  assert.equal(run(2000,-100,[1]),undefined)
+  assert.deepEqual(run(4000,-50),{rate:1.25,duration:160})
+  assert.equal(run(6000,50),undefined)
+  assert.deepEqual(run(14000,140),{rate:0.75,duration:280})
+  assert.equal(run(25000,500),undefined)
+})

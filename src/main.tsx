@@ -700,7 +700,7 @@ function Room({ id }: { id: string }) {
               </p>
               {(room?.file || room?.videoId) && <p className="baseline">{room.file
                 ? "ავტომატური კორექცია ჩართულია"
-                : "YouTube-ის პლეერთან შეგიძლია დიდი აცდენის ავტომატური გასწორების ჩართვა ან გამორთვა."}</p>}
+                : "YouTube-ის პლეერთან შეგიძლია სიჩქარისა და პოზიციის ავტომატური გასწორების ჩართვა ან გამორთვა."}</p>}
               {room && <Diagnostics room={room} sample={sample} rtt={session.rtt}
                 age={session.sampleAge(sample.localMs)} role={role}
                 playClick={playClick.current} selection={selection.current} />}

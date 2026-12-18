@@ -96,7 +96,7 @@ test('countdown compares output estimates before play without contaminating play
 test('fast reports are bounded and return to normal after startup',()=>{
   const {guest,sample}=fixture()
   assert.ok(sample(guest,0,1200))
-  assert.equal(sample(guest,0,1300),undefined)
+  assert.equal(sample(guest,0,1250),undefined)
   assert.ok(sample(guest,0,1400))
   assert.ok(sample(guest,0,8000))
   assert.equal(sample(guest,0,8200),undefined)

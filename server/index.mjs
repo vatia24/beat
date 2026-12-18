@@ -617,7 +617,7 @@ export function createBeatroomServer({
         const title = msg.queueKey ? head.title : typeof msg.title === 'string' ? msg.title.slice(0,160) : '';
         room.state = { id:state.id, version:state.version, videoId, videoTitle:title,
           videoSequence:state.version+1, file:null, playing:youtube, anchorMediaSec:0,
-          anchorServerMs:received + (youtube ? Math.max(startLeadMs, 2500) : 0) };
+          anchorServerMs:received + (youtube ? Math.max(startLeadMs, 3200) : 0) };
         if (msg.queueKey) {
           room.queue.shift();
           broadcast(room,{type:'queue',queue:room.queue});
@@ -643,7 +643,7 @@ export function createBeatroomServer({
         cancelNext(room);
         const elapsed = state.playing ? Math.max(0, received - state.anchorServerMs) / 1000 : 0;
         room.state = { ...state, playing, anchorMediaSec: state.anchorMediaSec + elapsed,
-          anchorServerMs: received + (playing ? startLeadMs : 0) };
+          anchorServerMs: received + (playing ? (state.videoId && !state.anchorMediaSec ? Math.max(3200,startLeadMs) : startLeadMs) : 0) };
       } else {
         return fail('invalid_command', 'უცნობი ბრძანებაა.', requestId);
       }

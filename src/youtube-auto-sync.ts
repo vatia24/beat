@@ -25,8 +25,8 @@ export class YouTubeAutoSync {
     const last = this.readings.at(-1)
     if (last && (at - last.at > 850 || Math.sign(error) !== Math.sign(last.error))) this.reset()
     this.readings.push({ at, error, referenceAt })
-    this.readings = this.readings.slice(-5)
-    if (this.readings.length < 4 || at - this.readings[0].at < (startup ? 285 : 950) ||
+    this.readings = this.readings.slice(startup ? -8 : -5)
+    if (this.readings.length < 4 || at - this.readings[0].at < (startup ? 245 : 950) ||
         referenceAt <= this.readings[0].referenceAt) return null
     const errors = this.readings.map(r => r.error)
     if (Math.max(...errors) - Math.min(...errors) > 0.08) return null

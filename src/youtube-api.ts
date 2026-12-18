@@ -1,6 +1,8 @@
 export interface YouTubePlayer {
   playVideo(): void;
   pauseVideo(): void;
+  mute(): void;
+  isMuted(): boolean;
   unMute(): void;
   cueVideoById(options: { videoId: string; startSeconds: number }): void;
   loadVideoById(options: { videoId: string; startSeconds: number }): void;

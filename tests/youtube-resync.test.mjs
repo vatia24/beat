@@ -29,3 +29,11 @@ test('missing peer cannot trigger a seek and times out',()=>{
   for(let t=0;t<12000;t+=350) assert.equal(run.sample(t,NaN,t/1000,true,300).kind,'wait')
   assert.equal(run.expired(12000),true)
 })
+
+test('manual small lag uses one bounded acceleration, even when output worsens',()=>{
+  const run=new YouTubeResync(1,0)
+  const check=(at,delta)=>run.sample(at,10+at/1000,10+at/1000+delta,true,200,[0.75,1,1.25])
+  const first=[0,350,700,1050].map(t=>check(t,-0.029)).at(-1)
+  assert.deepEqual(first,{kind:'pulse',rate:1.25,duration:196})
+  assert.equal([2100,2450,2800,3150].map(t=>check(t,-0.121)).at(-1).kind,'finish')
+})

@@ -7,7 +7,7 @@ const source = await readFile(new URL('../src/youtube-timing.ts', import.meta.ur
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
 })
-const { RatePulse, YouTubeTiming, OutputEstimate } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
+const { pulseBudget, RatePulse, YouTubeTiming, OutputEstimate } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
 
 test('start, resume and seek learn independent settled delays', () => {
   const t = new YouTubeTiming()
@@ -34,7 +34,8 @@ test('rate pulse follows stable signed drift with a cooldown, bound and supporte
   assert.equal(run(2000,-100,[1]),undefined)
   assert.deepEqual(run(4000,-50),{rate:1.25,duration:136})
   assert.equal(run(6000,50),undefined)
-  assert.deepEqual(run(14000,110),{rate:0.75,duration:280})
+  assert.equal(run(14000,110),undefined) // sign reversal triggers braking
+  assert.deepEqual(run(21000,110),{rate:0.75,duration:280})
   assert.equal(run(25000,500),undefined)
 })
 
@@ -78,11 +79,11 @@ test('alternating 40/48 ms buffers do not repeatedly switch compensation on and 
   assert.equal(e.read(70),null)
 })
 
-test('a 13ms reading does not mask a persistent 16ms error',()=>{
+test('a 13ms reading does not mask a persistent 16ms lag',()=>{
   const p=new RatePulse()
-  const attempts=[16,15,17,13,16,15,17,15,16].map((x,i)=>p.plan(i*350,x,[0.75,1],true))
+  const attempts=[16,15,17,13,16,15,17,15,16].map((x,i)=>p.plan(i*350,-x,[1.25,1],true))
   assert.ok(attempts.slice(0,8).every(x=>x===undefined))
-  assert.equal(attempts[8].rate,0.75)
+  assert.equal(attempts[8].rate,1.25)
 })
 
 test('launch waits for independent reports and factors in switching loss',()=>{
@@ -91,8 +92,8 @@ test('launch waits for independent reports and factors in switching loss',()=>{
     return [0,100,200,300].map(t=>p.plan(t,error,[0.75,1,1.25],true,stale?0:t)).at(-1)
   }
   assert.equal(attempt(50,true),undefined)
-  assert.deepEqual(attempt(50),{rate:0.75,duration:132})
-  assert.deepEqual(attempt(-50),{rate:1.25,duration:252})
+  assert.deepEqual(attempt(50),{rate:0.75,duration:120})
+  assert.deepEqual(attempt(-50),{rate:1.25,duration:280})
   assert.equal(attempt(-6),undefined)
 })
 test('learn launch delay before the first fast correction',()=>{
@@ -100,4 +101,19 @@ test('learn launch delay before the first fast correction',()=>{
   t.begin('start',1,0,0)
   for(const elapsed of [650,750,850,950]) t.observe(1,elapsed,(elapsed-420)/1000)
   assert.equal(t.lead('start'),420)
+})
+
+test('a delayed confirmation never extends a speed change',()=>{
+  assert.equal(pulseBudget(100,140,110),140)
+  assert.equal(pulseBudget(100,140,230),28)
+  assert.equal(pulseBudget(100,140,420),0)
+})
+test('unstable signed reports and a harmful acceleration cannot produce a correction loop',()=>{
+  const p=new RatePulse()
+  const plan=(t,x)=>p.plan(t,x,[0.75,1,1.25],true,t)
+  for(let t=0;t<1200;t+=100)assert.equal(plan(t,t%200 ? -100 : 89),undefined)
+  for(let t=1200;t<1500;t+=100)assert.equal(plan(t,-29),undefined)
+  assert.equal(plan(1500,-29).rate,1.25)
+  for(let t=2200;t<10000;t+=100)assert.equal(plan(t,-121),undefined)
+  assert.ok(p.braking(10000))
 })

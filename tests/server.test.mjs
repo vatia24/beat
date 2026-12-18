@@ -74,7 +74,7 @@ test('room clock, authorization, idempotency, pause and independent late join', 
   command('play', 1, 'C');
   const playing = (await host.next('state')).room;
   assert.deepEqual((await guest.next('state')).room, playing);
-  assert.equal(playing.anchorServerMs, clock + 1800);
+  assert.equal(playing.anchorServerMs, clock + 3200);
   assert.equal(playing.anchorMediaSec, 0);
   assert.equal(playing.playing, true);
   assert.equal(playing.version, 2);

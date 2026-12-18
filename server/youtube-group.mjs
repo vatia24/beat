@@ -22,7 +22,7 @@ export function youtubeGroup(room, socket, msg, now) {
       shiftMs:ref.outputMs == null ? 0 : Math.max(-60, Math.min(60,outputMs-ref.outputMs)) }
   }
   const age = now - s.anchorServerMs
-  const interval = age < 1500 ? 75 : age < 6000 ? 145 : 450
+  const interval = age < 1500 ? 75 : age < 6000 ? 145 : 220
   if (now - (socket.lastYoutubeAt ?? -Infinity) < interval) return
   socket.lastYoutubeAt = now
   if (!Number.isFinite(at) || now - at > 1500 || at - now > 250 || at < s.anchorServerMs ||

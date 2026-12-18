@@ -119,3 +119,19 @@ test('a -222 ms stall just after an unrelated 30 ms correction does not wait eig
   assert.equal(seeks.length,2)
   assert.ok(seeks[1]-1600<1500)
 })
+
+test('only substantial errors pause, with a separate lead used for that path',()=>{
+  const run=(error,band,ref=t=>t)=>{
+    const s=new YouTubeAutoSync()
+    for(let t=0;t<1000;t+=50) {
+      const result=s.sample(t,10,10+error,200,1,ref(t),band,true,.09,.082)
+      if(result!=null)return [t,result,s.usePause]
+    }
+    return null
+  }
+  assert.deepEqual(run(-.222,.025),[150,10.082,true])
+  assert.deepEqual(run(.045,.025),[250,10.09,false])
+  assert.equal(run(.020,.025),null)
+  assert.equal(run(.020,.018,t=>Math.min(1,t)),null)
+  assert.deepEqual(run(.020,.018),[600,10.09,false])
+})

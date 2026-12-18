@@ -1,6 +1,6 @@
 // One explicit local action. Values below are control thresholds, not a
 // guarantee about the accuracy of the iframe clock or the speaker output.
-const toleranceSec = 0.018;
+const toleranceSec = 0.012;
 const settleMs = 850;
 const maxCompensationSec = 1.5;
 
@@ -38,8 +38,8 @@ export class YouTubeResync {
     const first = this.samples[0];
     const span = (at - first.at) / 1000;
     const errors = this.samples.map(s => s.error).sort((a, b) => a - b);
-    if (span < 0.6 || span > 2 || Math.abs(position - first.position - span) > 0.16 ||
-        errors[3] - errors[0] > 0.055) return { kind: "wait" };
+    if (span < 0.38 || span > 2 || Math.abs(position - first.position - span) > 0.16 ||
+        errors[3] - errors[0] > 0.025) return { kind: "wait" };
     const residual = (errors[1] + errors[2]) / 2;
     const measured = "სხვა პლეერებთან შეფასებული აცდენა " + (residual > 0 ? "+" : "") + Math.round(residual * 1000) + " ms.";
     if (Math.abs(residual) <= toleranceSec) return { kind: "finish", message: measured + " პოზიციები ახლოსაა. თუ ექო გესმის, გამოიყენე ხმის მორგება." };
@@ -49,7 +49,7 @@ export class YouTubeResync {
       return { kind: "finish", message: measured + " გასწორება სრულად ვერ მოხერხდა. განმეორებითი გადახვევები შეწყდა." };
     }
     const destination = Math.max(0, target + this.lead - (this.seeks === 1 ? residual : 0));
-    if (duration > 0 && destination >= duration) {
+    if (duration > 0 && destination >= duration - 1) {
       return { kind: "finish", message: "ოთახის სამიზნე ვიდეოს ბოლოს გასცდა. მასპინძელს შეუძლია სიმღერის თავიდან დაწყება." };
     }
     this.previousError = Math.abs(residual);

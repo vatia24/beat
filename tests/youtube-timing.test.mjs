@@ -52,3 +52,13 @@ test('learn launch delay before the first fast correction',()=>{
   for(const elapsed of [650,750,850,950]) t.observe(1,elapsed,(elapsed-420)/1000)
   assert.equal(t.lead('start'),420)
 })
+
+test('small corrections require repeatable seek measurements, isolated from paused seeks',()=>{
+  const t=new YouTubeTiming()
+  for(const [kind,delay] of [['seek',85],['seek',86],['scheduled',77],['seek',87],['seek',120]]){
+    t.begin(kind,2,0,0)
+    for(const ms of [700,800,900,1000])t.observe(2,ms,(ms-delay)/1000)
+    assert.equal(t.precisionSeek(),delay===87)
+  }
+  assert.equal(t.lead('scheduled'),77)
+})

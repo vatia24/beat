@@ -1,16 +1,16 @@
-type Kind = 'tap' | 'warm' | 'start' | 'resume' | 'seek'
+type Kind = 'scheduled' | 'tap' | 'warm' | 'start' | 'resume' | 'seek'
 type Probe = {kind:Kind; version:number; time:number; requested:number; samples:number[]}
 const key = 'beatroom.yt.latency.v1'
 
 // Estimate the settled media offset from a command, not event dispatch latency.
 export class YouTubeTiming {
-  private history: Record<Kind, number[]> = { tap: [], warm: [], start: [], resume: [], seek: [] }
+  private history: Record<Kind, number[]> = { scheduled: [], tap: [], warm: [], start: [], resume: [], seek: [] }
   private probe?: Probe
   constructor(){
     try {
       const saved = JSON.parse(localStorage.getItem(key) || '{}')
       if (Date.now() - saved.updated < 86400000) {
-        for (const kind of ['tap','warm','start','resume','seek'] as const) {
+        for (const kind of ['scheduled','tap','warm','start','resume','seek'] as const) {
           const values = saved[kind]
           if (Array.isArray(values)) this.history[kind] = values.filter(v =>
             Number.isFinite(v) && v >= 0 && v <= (kind === 'seek' ? 350 : 950)).slice(-5)
@@ -21,14 +21,28 @@ export class YouTubeTiming {
 
   lead(kind: Kind) {
     const a = [...this.history[kind]].sort((a,b)=>a-b)
+    if (kind === 'scheduled') {
+      return a.length ? Math.max(30,Math.min(230,a[Math.floor(a.length/2)])) : 82
+    }
     if (kind === 'warm' || kind === 'tap') {
       // A paused, buffered player has a different launch path. Limit the
       // influence of outliers and don't train cold starts on a warm resume.
-      if (a.length < 3) return kind === "tap" ? 110 : 95
+      const prior = kind === "tap" ? 110 : 95
+      if (!a.length) return prior
+      if (a.length < 3) {
+        const delta = a.reduce((sum,v)=>sum+v,0)/a.length - prior
+        return prior + Math.round(Math.max(-18, Math.min(18, delta * a.length / 3)))
+      }
       return Math.max(60, Math.min(150, a[Math.floor(a.length/2)]))
     }
     if (!a.length) return kind === 'start' ? 500 : kind === 'resume' ? 250 : 90
     return (a[Math.floor(a.length/2)] + a[Math.floor((a.length-1)/2)]) / 2
+  }
+
+  // A small seek is worthwhile only on a device with repeatable latency.
+  precisionSeek() {
+    const a = this.history.seek.slice(-3)
+    return a.length === 3 && Math.max(...a) - Math.min(...a) <= 9
   }
 
   begin(kind: Kind, version:number, time:number, requested:number){
@@ -40,7 +54,7 @@ export class YouTubeTiming {
     if (!p) return
     const elapsed = now - p.time
     if (p.version !== version || elapsed > 4200) return this.cancel()
-    if (elapsed < (p.kind === "seek" ? 1100 : 460)) return
+    if (elapsed < (p.kind === "seek" ? 650 : 410)) return
     const delay = elapsed - 1000 * (position - p.requested)
     if (!Number.isFinite(delay) || delay < 0 || delay > (p.kind === 'seek' ? 350 : 950)) return this.cancel()
     p.samples.push(delay)

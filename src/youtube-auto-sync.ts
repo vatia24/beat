@@ -6,6 +6,8 @@ export class YouTubeAutoSync {
   private version = -1
   private seeks = 0
   private lastLead = 0
+  private scheduled = false
+  get usePause() { return this.scheduled }
   private lastSeek = -Infinity
   private lockedAt: number | null = null
   private previousError = Infinity
@@ -19,13 +21,14 @@ export class YouTubeAutoSync {
     this.lockedAt = null
     this.previousError = Infinity
     this.heldOffset = null
+    this.scheduled = false
     this.seeks = 0
   }
 
   reset() { this.readings = []; this.lockedAt = null }
 
   sample(at: number, target: number, position: number, duration: number,
-         version = 0, referenceAt = at, threshold = 0.12, startup = false, leadSec = 0): number | null {
+         version = 0, referenceAt = at, threshold = 0.12, startup = false, leadSec = 0, scheduledLead?: number): number | null {
     if (version !== this.version) {
       this.version = version
       this.restart()
@@ -37,7 +40,7 @@ export class YouTubeAutoSync {
     }
     const magnitude = Math.abs(error)
     // Re-arm only after sustained agreement, or a new major interruption.
-    if (magnitude <= 0.018) {
+    if (magnitude <= Math.min(0.018,threshold*0.6)) {
       this.lockedAt ??= at
       if (at-this.lockedAt >= 550) this.restart()
       this.readings = []
@@ -48,7 +51,7 @@ export class YouTubeAutoSync {
     let retry = this.seeks === 1 && at - this.lastSeek < 6000
     // Test the band on the window median. A single reading near the
     // boundary should not delay an otherwise stable decision by seconds.
-    const band = retry ? 0.020 : threshold
+    const band = retry ? Math.min(0.020, threshold) : threshold
     if (at < this.nextSeek || magnitude < band - 0.009) {
       this.reset()
       return null
@@ -56,11 +59,15 @@ export class YouTubeAutoSync {
     const last = this.readings.at(-1)
     if (last && (at - last.at > 850 || Math.sign(error) !== Math.sign(last.error))) this.reset()
     this.readings.push({ at, error, referenceAt })
-    this.readings = this.readings.slice(startup ? -8 : -5)
-    if (this.readings.length < 4 || at - this.readings[0].at < (startup ? 245 : 950) ||
+    const fine = magnitude < 0.030
+    const urgent = magnitude >= 0.075
+    this.readings = this.readings.slice(fine ? -14 : startup ? -8 : -5)
+    const span = fine ? 580 : urgent ? (startup ? 145 : 400) : startup ? 245 : 620
+    if (this.readings.length < (fine ? 5 : 4) || at - this.readings[0].at < span ||
         referenceAt <= this.readings[0].referenceAt) return null
+    if (fine && new Set(this.readings.map(r=>r.referenceAt)).size < 3) return null
     const errors = this.readings.map(r => r.error)
-    if (Math.max(...errors) - Math.min(...errors) > (magnitude < 0.15 ? 0.022 : 0.060)) return null
+    if (Math.max(...errors) - Math.min(...errors) > (fine ? 0.010 : magnitude < 0.15 ? 0.022 : 0.060)) return null
     errors.sort((a,b)=>a-b)
     const residual = (errors[Math.floor((errors.length-1)/2)] + errors[Math.floor(errors.length/2)])/2
     // Reconstruct the previous seek's latency from the settled residual.
@@ -84,8 +91,9 @@ export class YouTubeAutoSync {
       this.reset()
       return null
     }
+    if (!retry) this.scheduled = scheduledLead != null && Math.abs(residual) >= 0.075
     const lead = retry && Math.abs(residual) <= 0.25
-      ? Math.max(0, Math.min(0.45, this.lastLead - residual)) : leadSec
+      ? Math.max(0, Math.min(0.45, this.lastLead - residual)) : this.scheduled ? scheduledLead ?? leadSec : leadSec
     this.lastLead = lead
     this.previousError = Math.abs(residual)
     this.lastSeek = at

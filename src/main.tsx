@@ -273,28 +273,47 @@ function TrackForm({ choose, chooseCatalog, disabled, current, stream }: {
       }
       return;
     }
+    if (query.length > 80) { setError("ძიებისთვის მაქსიმუმ 80 სიმბოლო გამოიყენე."); return; }
     if (query.length < 2) { setError("ჩაწერეთ სიმღერის სახელი ან YouTube ბმული."); return; }
     controller.current?.abort();
     const request = new AbortController();
     controller.current = request;
     setSearching(true);
     setResults([]);
+    setCatalog([]);
+    setMatchedVideo(null);
     setError("");
+    const search = async () => {
+      const options = { signal: request.signal };
+      const response = await fetch(youtubeSearchUrl(query), options);
+      if (response.status !== 429) return response;
+      const { retryMs } = await response.json();
+      if (!(retryMs > 0 && retryMs <= 5000)) return response;
+      await new Promise(resolve => window.setTimeout(resolve, retryMs + 100));
+      request.signal.throwIfAborted();
+      return fetch(youtubeSearchUrl(query), options);
+    };
     try {
       const [own, youtube] = await Promise.allSettled([
         fetch(catalogUrl(query), { signal: request.signal }),
-        fetch(youtubeSearchUrl(query), { signal: request.signal }),
+        search(),
       ]);
       if (request.signal.aborted) return;
       if (own.status === 'fulfilled' && own.value.ok) {
         const data = await own.value.json();
-        setCatalog(Array.isArray(data.results) ? data.results : []);
+        if (!request.signal.aborted) setCatalog(Array.isArray(data.results) ? data.results : []);
       }
+      if (request.signal.aborted) return;
       if (youtube.status === 'fulfilled' && youtube.value.ok) {
         const data = await youtube.value.json();
-        setResults(Array.isArray(data.results) ? data.results : []);
-      } else if (own.status !== 'fulfilled' || !own.value.ok) {
-        setError('ძიება ვერ შესრულდა. ჩასვით YouTube ბმული.');
+        if (request.signal.aborted) return;
+        const items = Array.isArray(data.results) ? data.results : [];
+        setResults(items);
+        if (!items.length) setError('YouTube-ზე ჩასაშენებელი ვიდეო ვერ მოიძებნა. სცადე სხვა სიტყვები ან ბმული.');
+      } else {
+        setError(youtube.status === 'fulfilled' && youtube.value.status === 429
+          ? 'ძიების ლიმიტი ამოიწურა. რამდენიმე წამში ხელახლა სცადე.'
+          : 'YouTube-ის ძიება დროებით მიუწვდომელია. შეგიძლია ბმულის ჩასმა.');
       }
     } catch (reason) {
       if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : "ძიება ვერ შესრულდა.");
@@ -306,11 +325,11 @@ function TrackForm({ choose, chooseCatalog, disabled, current, stream }: {
   return <form onSubmit={submit} className="track-form">
     <label htmlFor="yt-link">{current ? "მოძებნეთ ან შეცვალეთ ვიდეო" : "სიმღერის ძიება ან YouTube ბმული"}</label>
     <div className="input-line">
-      <input id="yt-link" type="text" autoCapitalize="none" spellCheck={false}
+      <input id="yt-link" maxLength={4096} enterKeyHint="search" type="search" autoCapitalize="none" spellCheck={false}
         placeholder="სიმღერის სახელი ან YouTube ბმული" value={value}
         onChange={e => { setValue(e.target.value); setError(""); setResults([]); setCatalog([]); setMatchedVideo(null); controller.current?.abort(); }} />
       <button type="submit" className="btn btn-secondary" disabled={disabled || searching || !value.trim()}>
-        {searching ? "იძებნება…" : "არჩევა"}
+        {searching ? "იძებნება…" : parseYoutubeId(value) ? "არჩევა" : "ძიება"}
       </button>
     </div>
     {error && <p className="error" role="alert">{error}</p>}
@@ -323,13 +342,15 @@ function TrackForm({ choose, chooseCatalog, disabled, current, stream }: {
     {matchedVideo && <button type="button" className="btn btn-secondary" disabled={disabled} onClick={() => {
       if (choose(matchedVideo)) { setCatalog([]); setMatchedVideo(null); setValue(''); }
     }}>YouTube-ის ხილული პლეერით დაკვრა</button>}
-    {results.length > 0 && <p className="status-note">YouTube · მიახლოებითი სინქრონიზაცია</p>}
+    {results.length > 0 && <p className="status-note" role="status">{current
+      ? "ვიდეოს არჩევა მიმდინარე ტრეკს შეცვლის. ახალი ტრეკი საერთო სტარტით გაუშვი."
+      : "YouTube · მიახლოებითი სინქრონიზაცია"}</p>}
     {results.length > 0 && <ul className="youtube-results">{results.map(item => <li key={item.id}>
-      <button type="button" className="youtube-result" disabled={disabled} onClick={() => {
-        if (choose(item.id)) { setResults([]); setValue(""); }
+      <button type="button" className="youtube-result" disabled={disabled || (item.id === current && !stream)} onClick={() => {
+        if (choose(item.id)) { setResults([]); setCatalog([]); setValue(""); }
       }}>
         {item.thumbnail && <img src={item.thumbnail} width="80" height="60" alt="" />}
-        <span><strong>{item.title}</strong><br />{item.channel}</span>
+        <span><strong>{item.title}</strong><br />{item.channel}<br /><small>{item.id === current && !stream ? "არჩეულია" : current && !stream ? "შეცვალე ტრეკი" : "არჩევა"}</small></span>
       </button>
     </li>)}</ul>}
   </form>;
@@ -607,6 +628,7 @@ function Room({ id }: { id: string }) {
                   </button>)}
               </div>
             ) : room ? (
+              <>
               <YouTubePanel group={session.group} reportYoutube={session.reportYoutube}
                 room={room}
                 role={role}
@@ -614,6 +636,16 @@ function Room({ id }: { id: string }) {
                 serverNow={serverNow}
                 onTelemetry={onTelemetry}
               />
+              {isHost && room.videoId && <button type="button" className="btn btn-secondary"
+                onClick={() => {
+                  setSource("youtube");
+                  requestAnimationFrame(() => {
+                    const input = document.querySelector<HTMLInputElement>("#yt-link");
+                    input?.focus({ preventScroll: true });
+                    input?.scrollIntoView({ block:"start" });
+                  });
+                }}>YouTube-ზე სხვა სიმღერის ძიება</button>}
+              </>
             ) : (
               <div className="panel">
                 <p>

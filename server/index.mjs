@@ -332,10 +332,15 @@ export function createBeatroomServer({
         const cached = videoCache.get(cacheKey);
         if (cached?.until > now()) return respond(response, 200, cached.data);
         const address = request.socket.remoteAddress ?? 'unknown';
-        const previous = searchRequests.get(address) ?? -Infinity;
-        if (now() - previous < 5000) return respond(response, 429, { error: 'search_rate_limited' });
+        // Allow quick refinements while retaining the sustained quota of one search per 5s.
+        const at = now();
+        const prior = searchRequests.get(address) ?? { tokens: 4, at };
+        const tokens = Math.min(4, prior.tokens + (at - prior.at) / 5000);
+        if (tokens < 1) return respond(response, 429, {
+          error: 'search_rate_limited', retryMs: Math.ceil((1 - tokens) * 5000)
+        });
         if (searchRequests.size > 4096) searchRequests.clear();
-        searchRequests.set(address, now());
+        searchRequests.set(address, { tokens: tokens - 1, at });
         const params = new URLSearchParams({ part: 'snippet', type: 'video', maxResults: musicOnly ? '25' : '8', q: query,
           videoEmbeddable:'true', videoSyndicated:'true',
           ...(musicOnly ? {videoCategoryId:'10'} : {}),

@@ -73,6 +73,7 @@ function ActivePlayer(props: PanelProps & {
     player.current?.setPlaybackRate(1);
   }, [pulse]);
   const corrections = useRef(0);
+  const stableSince = useRef<number | null>(null);
   const lastSent = useRef(-Infinity);
   const automatic = useRef(new YouTubeAutoSync());
   const [autoSync, setAutoSync] = useState(true);
@@ -257,7 +258,7 @@ function ActivePlayer(props: PanelProps & {
           if (disposed || !ready.current) return;
           const previous = lastState.current;
           const state = labels[data] ?? "UNKNOWN";
-          if (state !== "PLAYING") stopPulse();
+          if (state !== "PLAYING") { stableSince.current = null; stopPulse(); }
           report(state);
           if (state === "BUFFERING") setNotice("ეს ტელეფონი ვიდეოს ტვირთავს.");
           if (state === "ENDED") { finishManual(); setNotice("ვიდეო დასრულდა."); }
@@ -276,7 +277,7 @@ function ActivePlayer(props: PanelProps & {
             }
             if (!manual.current) setNotice(afterBlock
               ? "როცა ძირითად სიმღერას გაიგონებ, დააჭირე „ხელახლა სინქრონიზაციას“, რომ ოთახის მიმდინარე პოზიციაზე გადახვიდე."
-              : "თუ რიტმი აცდა, ძირითადი სიმღერის დროს დააჭირე „ხელახლა სინქრონიზაციას“.");
+              : "დაკვრა დაიწყო. ჯგუფთან აცდენა პლეერების პოზიციებით იზომება.");
           }
           if (state === "PAUSED" && previous === "PLAYING" && latest.current.room.playing &&
               applied.current === latest.current.room.version) {
@@ -328,7 +329,7 @@ function ActivePlayer(props: PanelProps & {
       if (rateRequest.current) return;
       if (manual.current || !p || !ready.current || !connected || !room.playing ||
           applied.current !== room.version || held.current || awaitingNativePlay.current ||
-          !sufficientlyVisible(stage.current) || now === null || now < room.anchorServerMs ||
+          document.hidden || now === null || now < room.anchorServerMs ||
           p.getPlayerState() !== 1 || p.getPlaybackRate() !== 1) {
         pulse.reset();
         automatic.current.reset();
@@ -346,7 +347,15 @@ function ActivePlayer(props: PanelProps & {
         automatic.current.reset();
         return;
       }
-      const plan = now - room.anchorServerMs > 3500 && position < p.getDuration() - 3
+      // Keep sending timing while the host scrolls through search results.
+      // Only issue player commands in view, after playback has settled.
+      stableSince.current ??= local;
+      if (!sufficientlyVisible(stage.current) || local - stableSince.current < 650) {
+        pulse.reset();
+        automatic.current.reset();
+        return;
+      }
+      const plan = position < p.getDuration() - 3
         ? pulse.plan(local, (position - target - g.reference) * 1000, p.getAvailablePlaybackRates()) : null;
       if (plan) {
         timing.cancel();
@@ -356,8 +365,10 @@ function ActivePlayer(props: PanelProps & {
         p.setPlaybackRate(plan.rate);
         return;
       }
-      const seek = automatic.current.sample(local, target + g.reference, position, p.getDuration(), 0.25);
+      const seek = automatic.current.sample(local, target + g.reference, position, p.getDuration(), room.version, g.at);
       if (seek !== null) {
+        stableSince.current = null;
+        pulse.reset();
         corrections.current++;
         const destination = seek + timing.lead("seek") / 1000;
         timing.begin("seek", room.version, local, destination);
@@ -399,6 +410,7 @@ function ActivePlayer(props: PanelProps & {
 
   useEffect(() => {
     stopPulse();
+    stableSince.current = null;
     automatic.current.reset();
     if (!props.connected || manual.current?.roomVersion !== props.room.version) finishManual();
     reconcile();
@@ -465,6 +477,10 @@ function ActivePlayer(props: PanelProps & {
       {fault && <button className="btn btn-secondary" onClick={() => setGeneration(n => n + 1)}>პლეერის თავიდან ჩატვირთვა</button>}
     </div>
     <p className="status-note">სტარტის წინსწრება {timing.lead("start")} ms · გადახვევის კომპენსაცია {timing.lead("seek")} ms · სიჩქარის კორექციები {pulseCount.current}</p>
+    {fresh && autoSync && <p className="status-note" role="status">{g.count < 2
+      ? "ველოდებით მეორე პლეერის მონაცემებს."
+      : !g.follow ? "ეს პლეერი ჯგუფის დროის საყრდენია."
+      : "ავტომატური სინქრონიზაცია ჩართულია."}</p>}
     {fresh && <p className="status-note">აქტიური პლეერები {g.count} · ჯგუფის მედიანა ოთახის საათთან {Math.round(g.median * 1000)} ms · ავტომატური გადახვევები {corrections.current}</p>}
     <p className="status-note" role="status">{fault || notice}</p>
     <p className="status-note">YouTube-ის ხილული პლეერი. სინქრონიზაცია მიახლოებითია.</p>

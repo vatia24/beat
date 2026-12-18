@@ -52,7 +52,7 @@ export class RatePulse {
   private next = 0
   reset(){ this.samples = [] }
   plan(now:number, errorMs:number, rates:number[]){
-    if (!Number.isFinite(errorMs) || now < this.next || Math.abs(errorMs)<28 || Math.abs(errorMs)>180) {
+    if (!Number.isFinite(errorMs) || now < this.next || Math.abs(errorMs)<24 || Math.abs(errorMs)>=120) {
       this.reset()
       return
     }
@@ -66,6 +66,6 @@ export class RatePulse {
     if (!rate) return
     this.next = now + 8000
     this.reset()
-    return {rate, duration:Math.min(280, Math.round(0.8*Math.abs(a[2]/(1-rate))))}
+    return {rate, duration:Math.min(280, Math.round(0.68*Math.abs(a[2]/(1-rate))))}
   }
 }

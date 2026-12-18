@@ -1,29 +1,38 @@
-// YouTube's iframe reports media position, not the instant sound leaves a speaker.
-// Correct only persistent, clearly audible errors to avoid repeated seek glitches.
+// Only compare positions projected onto the same room clock. A single delayed
+// iframe update, a buffering gap or one stale group reply must never trigger a seek.
 export class YouTubeAutoSync {
-  private readings: { at: number; error: number }[] = []
-  private lastSeek = -Infinity
-  private started = -Infinity
+  private readings: { at: number; error: number; referenceAt: number }[] = []
+  private nextSeek = -Infinity
+  private version = -1
+  private seeks = 0
 
-  reset() {
-    this.readings = []
-    this.started = -Infinity
-  }
+  reset() { this.readings = [] }
 
-  sample(at: number, target: number, position: number, duration: number, threshold = 0.65): number | null {
-    if (this.started === -Infinity) this.started = at
-    if (at - this.started < 8000 || at - this.lastSeek < 30000 ||
-      !Number.isFinite(target) || !Number.isFinite(position) ||
-      target < 0 || (duration > 0 && target >= duration - 2)) return null
-    this.readings.push({ at, error: position - target })
-    this.readings = this.readings.filter(r => at - r.at <= 4500)
-    if (this.readings.length < 3 || at - this.readings[0].at < 1500) return null
-    const errors = this.readings.map(r => r.error).sort((a, b) => a - b)
-    const middle = errors[Math.floor(errors.length / 2)]
-    if (Math.abs(middle) < threshold || errors.at(-1)! - errors[0] > 0.25) return null
-    this.lastSeek = at
-    this.readings = []
-    this.started = at
-    return Math.max(0, target)
+  sample(at: number, target: number, position: number, duration: number,
+         version = 0, referenceAt = at): number | null {
+    if (version !== this.version) {
+      this.version = version
+      this.seeks = 0
+      this.nextSeek = -Infinity
+      this.reset()
+    }
+    const error = position - target
+    if (at < this.nextSeek || !Number.isFinite(error) || target < 0 ||
+        Math.abs(error) < 0.12 || (duration > 0 && target >= duration - 2)) {
+      this.reset()
+      return null
+    }
+    const last = this.readings.at(-1)
+    if (last && (at - last.at > 850 || Math.sign(error) !== Math.sign(last.error))) this.reset()
+    this.readings.push({ at, error, referenceAt })
+    this.readings = this.readings.slice(-5)
+    if (this.readings.length < 4 || at - this.readings[0].at < 950 ||
+        referenceAt <= this.readings[0].referenceAt) return null
+    const errors = this.readings.map(r => r.error)
+    if (Math.max(...errors) - Math.min(...errors) > 0.08) return null
+    // Allow one early follow-up, then avoid repeated glitches on a bad source.
+    this.nextSeek = at + (this.seeks++ === 0 ? 8000 : 30000)
+    this.reset()
+    return target
   }
 }

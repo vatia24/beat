@@ -1,7 +1,7 @@
 // One explicit local action. Values below are control thresholds, not a
 // guarantee about the accuracy of the iframe clock or the speaker output.
-const toleranceSec = 0.12;
-const settleMs = 1000;
+const toleranceSec = 0.018;
+const settleMs = 850;
 const maxCompensationSec = 1.5;
 
 type Reading = { at: number; position: number; error: number };
@@ -20,11 +20,13 @@ export class YouTubeResync {
     this.expires = started + 12_000;
   }
 
+  expired(at: number) { return at >= this.expires }
+
   sample(at: number, target: number, position: number, playing: boolean, duration: number): Step {
     if (at >= this.expires) {
       return { kind: "finish", message: "პლეერის პოზიცია სტაბილურად ვერ გაიზომა. როცა სიმღერა შეუფერხებლად გაისმება, ისევ სცადე." };
     }
-    if (!playing || !Number.isFinite(position) || at < this.settleUntil) {
+    if (!playing || !Number.isFinite(target) || !Number.isFinite(position) || at < this.settleUntil) {
       this.samples = [];
       return { kind: "wait" };
     }
@@ -36,10 +38,10 @@ export class YouTubeResync {
     const span = (at - first.at) / 1000;
     const errors = this.samples.map(s => s.error).sort((a, b) => a - b);
     if (span < 0.6 || span > 2 || Math.abs(position - first.position - span) > 0.16 ||
-        errors[3] - errors[0] > 0.18) return { kind: "wait" };
+        errors[3] - errors[0] > 0.055) return { kind: "wait" };
     const residual = (errors[1] + errors[2]) / 2;
-    const measured = "პლეერის შეფასებული აცდენა " + (residual > 0 ? "+" : "") + Math.round(residual * 1000) + " ms.";
-    if (Math.abs(residual) <= toleranceSec) return { kind: "finish", message: measured + " კორექცია დასრულდა." };
+    const measured = "სხვა პლეერებთან შეფასებული აცდენა " + (residual > 0 ? "+" : "") + Math.round(residual * 1000) + " ms.";
+    if (Math.abs(residual) <= toleranceSec) return { kind: "finish", message: measured + " პოზიციები ახლოსაა. თუ ექო გესმის, გამოიყენე ხმის მორგება." };
     // First seek to the current target. Its *settled* residual tells us the
     // local seek bias. A second, signed feed-forward adjustment is the limit.
     if (this.seeks === 2 || (this.seeks === 1 && Math.abs(residual) > maxCompensationSec)) {

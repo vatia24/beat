@@ -44,6 +44,15 @@ function sufficientlyVisible(element: HTMLElement | null) {
   return w * h > r.width * r.height / 2;
 }
 
+const trimKey = "beatroom.yt.trim.v1";
+function readTrim() {
+  try {
+    const value = Number(localStorage.getItem(trimKey));
+    if (Number.isInteger(value) && Math.abs(value) <= 1000) return value;
+  } catch { /* Storage may be disabled. */ }
+  return 0;
+}
+
 function ActivePlayer(props: PanelProps & {
   videoId: string;
   optedIn: boolean;
@@ -62,7 +71,9 @@ function ActivePlayer(props: PanelProps & {
   const held = useRef(false);
   const awaitingNativePlay = useRef(false);
   const pending = useRef<number | undefined>(undefined);
-  const manualReference = useRef(0);
+  const [trimMs, setTrimMs] = useState(readTrim);
+  const trim = useRef(trimMs);
+  const quietUntil = useRef(0);
   const manual = useRef<YouTubeResync | null>(null);
   const [timing] = useState(() => new YouTubeTiming());
   const [pulse] = useState(() => new RatePulse());
@@ -93,6 +104,8 @@ function ActivePlayer(props: PanelProps & {
   const finishManual = useCallback((message?: string) => {
     if (!manual.current) return;
     manual.current = null;
+    quietUntil.current = performance.now() + 4000;
+    automatic.current.reset();
     setChecking(false);
     if (message) setNotice(message);
   }, []);
@@ -104,17 +117,26 @@ function ActivePlayer(props: PanelProps & {
     const { room, connected, serverNow } = latest.current;
     const now = serverNow();
     if (!connected || !room.playing || room.version !== run.roomVersion || now === null ||
-        !sufficientlyVisible(stage.current) || held.current || awaitingNativePlay.current) {
+        document.hidden || held.current || awaitingNativePlay.current) {
       finishManual("ადგილობრივი კორექცია შეწყდა. დასაბრუნებლად გამოაჩინე ვიდეო და ხელახლა სცადე.");
       return;
     }
     const state = p.getPlayerState();
-    if ((state !== 1 && state !== 3) || p.getPlaybackRate() !== 1) {
+    if (state !== 1 && state !== 3) {
       finishManual("სინქრონიზაციისთვის ჩართე ძირითადი სიმღერა ჩვეულებრივ სიჩქარეზე (1×) და ხელახლა სცადე.");
       return;
     }
     const target = room.anchorMediaSec + (now - room.anchorServerMs) / 1000;
-    const result = run.sample(performance.now(), target + manualReference.current, p.getCurrentTime(), state === 1, p.getDuration());
+    const g = latest.current.group;
+    const local = performance.now();
+    const peer = g?.version === room.version && g.peerAt != null && now - g.peerAt <= 1600
+      ? g.peerReference : null;
+    if (peer == null && run.expired(local)) {
+      finishManual("სხვა პლეერის ახალი მონაცემები ვერ მივიღეთ. დარწმუნდი, რომ მეორე მოწყობილობაზეც უკრავს.");
+      return;
+    }
+    const result = run.sample(local, target + (peer ?? 0) + trim.current / 1000, p.getCurrentTime(),
+      peer != null && state === 1 && p.getPlaybackRate() === 1, p.getDuration());
     if (result.kind === "finish") finishManual(result.message);
     if (result.kind === "seek") {
       setNotice("ამ ტელეფონზე გადახვევა მოთხოვნილია. პლეერის პასუხი მოწმდება…");
@@ -170,7 +192,7 @@ function ActivePlayer(props: PanelProps & {
     }
     const remaining = room.anchorServerMs - now;
     const kind = room.anchorMediaSec > 0 ? "resume" : "start";
-    const lead = timing.lead(kind);
+    const lead = timing.lead(kind) + trim.current;
     if (remaining > lead) {
       if (prepared.current !== room.version) {
         // A resumed room has a non-zero anchor. A cue never starts playback.
@@ -183,10 +205,10 @@ function ActivePlayer(props: PanelProps & {
     }
 
     applied.current = room.version;
-    const target = room.anchorMediaSec + Math.max(0, -remaining) / 1000;
+    const target = room.anchorMediaSec + Math.max(0, trim.current - remaining) / 1000;
     const state = p.getPlayerState();
     setNotice("დაკვრა მოთხოვნილია. თუ ხმა არ ისმის, ვიდეოში დააჭირე ▶.");
-    if (remaining > 0 || (prepared.current === room.version && -remaining < 200)) {
+    if (remaining > 0 || (prepared.current === room.version && lead - remaining < 200)) {
       timing.begin(kind, room.version, performance.now(), room.anchorMediaSec);
       p.playVideo();
     } else if (state === 1 || state === 2 || state === 3) {
@@ -335,7 +357,7 @@ function ActivePlayer(props: PanelProps & {
           Math.round(p.getVideoLoadedFraction() * 100) + "%";
       }
       if (rateRequest.current) return;
-      if (manual.current || !p || !ready.current || !connected || !room.playing ||
+      if (!p || !ready.current || !connected || !room.playing ||
           applied.current !== room.version || held.current || awaitingNativePlay.current ||
           document.hidden || now === null || now < room.anchorServerMs ||
           p.getPlayerState() !== 1 || p.getPlaybackRate() !== 1) {
@@ -347,10 +369,12 @@ function ActivePlayer(props: PanelProps & {
       const position = p.getCurrentTime();
       if (local - lastSent.current >= 600) {
         lastSent.current = local;
-        latest.current.reportYoutube(room.version, latest.current.videoId, now, position, corrections.current);
+        latest.current.reportYoutube(room.version, latest.current.videoId, now, position, corrections.current, trim.current, !!manual.current);
       }
       const g = latest.current.group;
-      if (!autoSyncEnabled.current || !g?.follow || g.version !== room.version || now - g.at > 2000) {
+      if (manual.current || local < quietUntil.current || !autoSyncEnabled.current || !g?.follow ||
+          g.version !== room.version || g.peerAt == null || now - g.peerAt > 1600) {
+        stableSince.current = null;
         pulse.reset();
         automatic.current.reset();
         return;
@@ -363,8 +387,9 @@ function ActivePlayer(props: PanelProps & {
         automatic.current.reset();
         return;
       }
+      const desired = target + g.reference + trim.current / 1000;
       const plan = position < p.getDuration() - 3
-        ? pulse.plan(local, (position - target - g.reference) * 1000, p.getAvailablePlaybackRates()) : null;
+        ? pulse.plan(local, (position - desired) * 1000, p.getAvailablePlaybackRates()) : null;
       if (plan) {
         timing.cancel();
         automatic.current.reset();
@@ -373,7 +398,7 @@ function ActivePlayer(props: PanelProps & {
         p.setPlaybackRate(plan.rate);
         return;
       }
-      const seek = automatic.current.sample(local, target + g.reference, position, p.getDuration(), room.version, g.at);
+      const seek = automatic.current.sample(local, desired, position, p.getDuration(), room.version, g.peerAt, 0.080);
       if (seek !== null) {
         stableSince.current = null;
         pulse.reset();
@@ -461,10 +486,7 @@ function ActivePlayer(props: PanelProps & {
       setNotice("დაელოდე ოთახის საათს და საერთო სტარტს.");
       return;
     }
-    if (!sufficientlyVisible(stage.current)) {
-      setNotice("სინქრონიზაციისთვის ეკრანზე გამოაჩინე YouTube პლეერი.");
-      return;
-    }
+    if (!sufficientlyVisible(stage.current)) stage.current?.scrollIntoView({block:"center",behavior:"instant"});
     if (awaitingNativePlay.current) {
       setNotice("თავად ვიდეოში დააჭირე ▶. როცა რეკლამა დასრულდება და სიმღერას გაიგონებ, ხელახლა დააჭირე სინქრონიზაციას.");
       return;
@@ -482,13 +504,21 @@ function ActivePlayer(props: PanelProps & {
     held.current = false;
     applied.current = room.version;
     stopPulse();
-    const g = latest.current.group;
-    manualReference.current = g && g.version === room.version && g.count > 1 && now - g.at <= 2000 ? g.reference : 0;
+    pulse.reset();
+    timing.cancel();
+    lastSent.current = -Infinity;
     manual.current = new YouTubeResync(room.version, performance.now(), timing.lead("seek") / 1000);
     resyncCount.current++;
     setChecking(true);
     setNotice("ამ ტელეფონის პლეერის პოზიცია მოწმდება…");
     tickManual();
+  }
+
+  function adjust(step: number) {
+    trim.current = step === 0 ? 0 : Math.max(-1000, Math.min(1000, trim.current + step));
+    setTrimMs(trim.current);
+    try { localStorage.setItem(trimKey, String(trim.current)); } catch { /* Keep in memory. */ }
+    resync();
   }
 
   const g = props.group;
@@ -506,6 +536,19 @@ function ActivePlayer(props: PanelProps & {
       {fault && <button className="btn btn-secondary" onClick={() => setGeneration(n => n + 1)}>პლეერის თავიდან ჩატვირთვა</button>}
     </div>
     <p className={fault ? "error" : "status-note"} role="status">{fault || notice}</p>
+    {fresh && g.peerAt != null && now - g.peerAt <= 1600 && g.deltaMs != null && lastState.current === "PLAYING" &&
+      <p className="status-note peer-error">სხვა პლეერებთან შეფასებული აცდენა {g.deltaMs > 0 ? "+" : ""}{g.deltaMs} ms · ხმის მორგების გათვალისწინებით</p>}
+    <details className="sync-details">
+      <summary>ხმის მორგება ამ მოწყობილობაზე · {trimMs > 0 ? "+" : ""}{trimMs} ms</summary>
+      <p>თუ ხმა აქ აგვიანებს, დააჭირე +. თუ ასწრებს, დააჭირე −. პარამეტრი ამ ბრაუზერში ინახება.</p>
+      <div className="trim-buttons">
+        {[-100,-25,0,25,100].map(step => <button key={step} className="btn btn-secondary"
+          disabled={checking || !isReady || !fresh || g.peerAt == null || now - g.peerAt > 1600 ||
+            lastState.current !== "PLAYING" || (step === 0 && !trimMs)}
+          onClick={() => adjust(step)}>{step > 0 ? "+" : ""}{step}</button>)}
+      </div>
+      <p>ერთეულია ms. ნული აუქმებს მორგებას. მონაცემები პლეერის პოზიციას ასახავს, დინამიკის ხმა არ იზომება.</p>
+    </details>
     <details className="sync-details"><summary>სინქრონიზაციის დეტალები</summary>
     <p className="status-note">სტარტის წინსწრება {timing.lead("start")} ms · გადახვევის კომპენსაცია {timing.lead("seek")} ms · სიჩქარის კორექციები {pulseCount.current}</p>
     {fresh && autoSync && <p className="status-note" role="status">{g.count < 2

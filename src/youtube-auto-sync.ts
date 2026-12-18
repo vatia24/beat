@@ -9,7 +9,7 @@ export class YouTubeAutoSync {
   reset() { this.readings = [] }
 
   sample(at: number, target: number, position: number, duration: number,
-         version = 0, referenceAt = at): number | null {
+         version = 0, referenceAt = at, threshold = 0.12): number | null {
     if (version !== this.version) {
       this.version = version
       this.seeks = 0
@@ -18,7 +18,7 @@ export class YouTubeAutoSync {
     }
     const error = position - target
     if (at < this.nextSeek || !Number.isFinite(error) || target < 0 ||
-        Math.abs(error) < 0.12 || (duration > 0 && target >= duration - 2)) {
+        Math.abs(error) < threshold || (duration > 0 && target >= duration - 2)) {
       this.reset()
       return null
     }

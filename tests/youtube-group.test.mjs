@@ -41,3 +41,22 @@ test('expired, stale, invalid and burst samples cannot steer the group',()=>{
   room.state.playing=false
   assert.equal(sample(host,0,6000),undefined)
 })
+
+test('manual host uses the other player and cannot pull the guest along',()=>{
+  const {guest,host,sample}=fixture()
+  sample(guest,-0.5)
+  const g=sample(host,0,3100,10,{correcting:true})
+  assert.equal(g.peerReference,-0.5)
+  assert.equal(g.deltaMs,500)
+  assert.equal(sample(guest,-0.5,3800).follow,false)
+  assert.equal(sample(host,0,5600).peerAt,null)
+})
+test('trim survives automatic comparison and outliers can still recover',()=>{
+  const {guest,host,sample}=fixture()
+  sample(host,0)
+  assert.equal(sample(guest,0.1,3100,50,{trimMs:100}).deltaMs,0)
+  const lost=sample(guest,32,3800)
+  assert.equal(lost.follow,true)
+  assert.equal(lost.reference,0)
+  assert.equal(sample(host,0,3900).peerReference,null)
+})

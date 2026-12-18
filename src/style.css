@@ -738,6 +738,9 @@ input::placeholder {
 .player-controls button.btn { padding:9px 12px; min-height:42px; font-size:.84rem; }
 .sync-details { margin-top:12px; border-top:1px solid #e8ebe6; padding-top:10px; font-size:.82rem; color:var(--muted); }
 .sync-details summary,.diagnostics summary { cursor:pointer; font-weight:650; }
+.trim-buttons { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:5px; }
+.trim-buttons .btn { padding:8px 0; min-height:44px; font-size:.83rem; }
+.peer-error { font-variant-numeric:tabular-nums; }
 .sync-details p { margin:6px 0; }
 .save-target { margin:15px 0 8px; font-size:.81rem; color:var(--muted); }
 .save-target select { max-width:100%; }

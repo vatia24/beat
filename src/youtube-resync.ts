@@ -7,14 +7,13 @@ const maxCompensationSec = 1.5;
 type Reading = { at: number; position: number; error: number };
 type Step =
   | { kind: "wait" }
-  | { kind: "pulse"; rate:number; duration:number }
   | { kind: "seek"; position: number }
   | { kind: "finish"; message: string };
 
 export class YouTubeResync {
   private samples: Reading[] = [];
   private seeks = 0;
-  private pulsed = false;
+  private previousError = Infinity;
   private settleUntil = 0;
   private readonly expires: number;
 
@@ -24,7 +23,7 @@ export class YouTubeResync {
 
   expired(at: number) { return at >= this.expires }
 
-  sample(at: number, target: number, position: number, playing: boolean, duration: number, rates:number[] = []): Step {
+  sample(at: number, target: number, position: number, playing: boolean, duration: number): Step {
     if (at >= this.expires) {
       return { kind: "finish", message: "პლეერის პოზიცია სტაბილურად ვერ გაიზომა. როცა სიმღერა შეუფერხებლად გაისმება, ისევ სცადე." };
     }
@@ -44,25 +43,16 @@ export class YouTubeResync {
     const residual = (errors[1] + errors[2]) / 2;
     const measured = "სხვა პლეერებთან შეფასებული აცდენა " + (residual > 0 ? "+" : "") + Math.round(residual * 1000) + " ms.";
     if (Math.abs(residual) <= toleranceSec) return { kind: "finish", message: measured + " პოზიციები ახლოსაა. თუ ექო გესმის, გამოიყენე ხმის მორგება." };
-    if (this.pulsed) return {kind:"finish", message:measured + " სიჩქარე გასწორდა. გადახვევა აღარ განმეორდება."};
-    if (!this.seeks && Math.abs(residual)<0.17 && (duration<=0 || target<duration-2)) {
-      const rate = residual < 0 ? 1.25 : 0.75;
-      if (rates.includes(rate)) {
-        this.pulsed = true;
-        this.samples = [];
-        this.settleUntil = at + settleMs;
-        return {kind:"pulse", rate, duration:Math.max(40,Math.min(320,Math.round((residual*1000-20)/(1-rate))))};
-      }
-    }
     // First seek to the current target. Its *settled* residual tells us the
     // local seek bias. A second, signed feed-forward adjustment is the limit.
-    if (this.seeks === 2 || (this.seeks === 1 && Math.abs(residual) > maxCompensationSec)) {
+    if (this.seeks === 2 || Math.abs(residual) > this.previousError + 0.01 || (this.seeks === 1 && Math.abs(residual) > maxCompensationSec)) {
       return { kind: "finish", message: measured + " გასწორება სრულად ვერ მოხერხდა. განმეორებითი გადახვევები შეწყდა." };
     }
     const destination = Math.max(0, target + this.lead - (this.seeks === 1 ? residual : 0));
     if (duration > 0 && destination >= duration) {
       return { kind: "finish", message: "ოთახის სამიზნე ვიდეოს ბოლოს გასცდა. მასპინძელს შეუძლია სიმღერის თავიდან დაწყება." };
     }
+    this.previousError = Math.abs(residual);
     this.seeks++;
     this.samples = [];
     this.settleUntil = at + settleMs;

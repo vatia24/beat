@@ -67,3 +67,55 @@ test('launch seeks a large persistent error early only with fresh references',()
   assert.equal(s.sample(400,2,2.5,180,1,200,.08,true),2)
   assert.equal(s.sample(500,2,2.5,180,1,400,.08,true),null)
 })
+
+test('at 1x a -222 ms error then -40 ms residual gets one latency-adjusted retry',()=>{
+  const s = new YouTubeAutoSync()
+  const commands=[]
+  for(let t=0;t<=8500;t+=100){
+    const target=20+t/1000
+    const error=t<1100 ? -.222 : t<2700 ? -.040 : -.137
+    const seek=s.sample(t,target,target+error,200,4,t,.032,true,.09)
+    if(seek!==null)commands.push([t,Math.round((seek-target)*1000)])
+  }
+  assert.deepEqual(commands,[[300,90],[1500,130]])
+})
+test('stable small offset, stale reference and changing signs never produce a seek',()=>{
+  const s=new YouTubeAutoSync()
+  for(let t=0;t<=8000;t+=100){
+    const error=t<2000 ? -.029 : t<4000 ? (t%200 ? -.1 : .089) : -.222
+    assert.equal(s.sample(t,2,2+error,180,1,Math.min(t,3900),.032,true,.09),null)
+  }
+})
+test('a settled lead compensates in the opposite direction and stable playback re-arms',()=>{
+  const s=new YouTubeAutoSync()
+  const commands=[]
+  for(let t=0;t<=7000;t+=100){
+    const error=t<1100 ? .222 : t<2200 ? .04 : t<5000 ? .004 : -.11
+    const seek=s.sample(t,2,2+error,180,1,t,.032,true,.09)
+    if(seek!==null)commands.push(Math.round((seek-2)*1000))
+  }
+  assert.deepEqual(commands,[90,50,90])
+})
+
+test('a new sustained interruption recovers even if prior compensation failed',()=>{
+  const s=new YouTubeAutoSync()
+  const commands=[]
+  for(let t=0;t<9500;t+=100){
+    const error=t<1100 ? -.222 : t<2400 ? -.040 : t<7700 ? -.137 : .105
+    if (s.sample(t,10,10+error,200,4,t,.03,true,.09)!==null) commands.push(t)
+    if(t===6000)assert.equal(s.holding,true)
+  }
+  assert.equal(commands.length,3)
+  assert.ok(commands[2]>7700)
+})
+
+test('a -222 ms stall just after an unrelated 30 ms correction does not wait eight seconds',()=>{
+  const s=new YouTubeAutoSync()
+  const seeks=[]
+  for(let t=0;t<=4200;t+=100){
+    const error=t<1200 ? -.035 : t<1600 ? .005 : -.222
+    if(s.sample(t,20,20+error,200,1,t,.03,true,.09)!==null)seeks.push(t)
+  }
+  assert.equal(seeks.length,2)
+  assert.ok(seeks[1]-1600<1500)
+})

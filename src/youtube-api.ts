@@ -10,8 +10,6 @@ export interface YouTubePlayer {
   getCurrentTime(): number;
   getDuration(): number;
   getPlaybackRate(): number;
-  setPlaybackRate(rate: number): void;
-  getAvailablePlaybackRates(): number[];
   getVideoLoadedFraction(): number;
   getPlayerState(): number;
   destroy(): void;
@@ -24,7 +22,6 @@ interface YouTubeApi {
   Player: new (element: HTMLIFrameElement, options: { events: {
     onReady(event: PlayerEvent): void;
     onStateChange(event: PlayerValueEvent): void;
-    onPlaybackRateChange(event: PlayerValueEvent): void;
     onAutoplayBlocked(event: PlayerEvent): void;
     onError(event: PlayerValueEvent): void;
   } }) => YouTubePlayer;

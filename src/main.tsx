@@ -657,7 +657,7 @@ function Room({ id }: { id: string }) {
             ) : room && !room.videoId ? (
               <div className="panel player-panel" hidden={isHost}>
                 <p role="status">მასპინძელი არჩევს ტრეკს</p>
-                {!isHost && (unlocked ? <small>ხმა ჩართულია ამ ტელეფონზე</small> :
+                {!isHost && (unlocked ? <small>ოთახში ხარ. YouTube-მა შეიძლება ვიდეოზე შეხება მოგთხოვოს.</small> :
                   <button className="btn btn-primary" onClick={()=>void roomAudio().resume().then(()=>setUnlocked(true),()=>setUnlocked(false))}>
                     ხმის ჩართვა ამ ტელეფონზე
                   </button>)}

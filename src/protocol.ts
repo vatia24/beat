@@ -33,6 +33,8 @@ export interface RoomSnapshot {
   id: string
   version: number
   videoId: string | null
+  videoTitle?: string
+  videoSequence?: number
   file?: AudioFileInfo | null
   playing: boolean
   anchorServerMs: number

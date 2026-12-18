@@ -13,6 +13,8 @@ export interface YouTubeTelemetry {
 }
 
 interface PanelProps {
+  armed: boolean;
+  onArm: () => void;
   group: import('./useRoom').YoutubeGroup | null;
   reportYoutube: ReturnType<typeof import('./useRoom').useRoom>['reportYoutube'];
   room: RoomSnapshot;
@@ -53,6 +55,8 @@ function ActivePlayer(props: PanelProps & {
   const player = useRef<YouTubePlayer | null>(null);
   const ready = useRef(false);
   const lastState = useRef("LOADING");
+  const sequence = props.room.videoSequence ?? props.videoId;
+  const cued = useRef(sequence);
   const applied = useRef(-1);
   const prepared = useRef(-1);
   const held = useRef(false);
@@ -198,9 +202,13 @@ function ActivePlayer(props: PanelProps & {
   useEffect(() => {
     const node = stage.current;
     if (!node) return;
+    // Bring the next visible player into view for opted-in participants.
+    if (!document.hidden && (latest.current.role === "host" || latest.current.optedIn))
+      node.scrollIntoView({block:"center", behavior:"instant"});
     let disposed = false;
     let instance: YouTubePlayer | null = null;
     const { videoId } = latest.current;
+    cued.current = latest.current.room.videoSequence ?? videoId;
     automatic.current.reset();
     ready.current = false;
     held.current = false;
@@ -413,10 +421,30 @@ function ActivePlayer(props: PanelProps & {
     pulse.restart();
     stableSince.current = null;
     automatic.current.reset();
+    // Keep the participant's activated iframe for consecutive YouTube items.
+    // A sequence change also handles two copies of the same video in the queue.
+    if (cued.current !== sequence) {
+      cued.current = sequence;
+      held.current = false;
+      awaitingNativePlay.current = false;
+      applied.current = prepared.current = -1;
+      timing.cancel();
+      corrections.current = pulseCount.current = 0;
+      if (!document.hidden && (props.role === "host" || props.optedIn))
+        stage.current?.scrollIntoView({block:"center",behavior:"instant"});
+      if (!ready.current || !player.current) {
+        setGeneration(n => n + 1);
+        return;
+      }
+      report("LOADING");
+      if (props.room.playing) {
+        player.current.cueVideoById({videoId:props.videoId, startSeconds:props.room.anchorMediaSec});
+      }
+    }
     if (!props.connected || manual.current?.roomVersion !== props.room.version) finishManual();
     reconcile();
     return cancel;
-  }, [props.room.version, props.connected, props.optedIn, props.role, reconcile, cancel, finishManual]);
+  }, [sequence, props.room.version, props.connected, props.optedIn, props.role, reconcile, cancel, finishManual]);
 
   function enable() {
     stage.current?.scrollIntoView({ block: "center", behavior: "instant" });
@@ -477,19 +505,21 @@ function ActivePlayer(props: PanelProps & {
         (!props.optedIn && props.role !== "host")} onClick={resync}>{checking ? "პოზიცია მოწმდება…" : "ხელახლა სინქრონიზაცია"}</button>
       {fault && <button className="btn btn-secondary" onClick={() => setGeneration(n => n + 1)}>პლეერის თავიდან ჩატვირთვა</button>}
     </div>
+    <p className={fault ? "error" : "status-note"} role="status">{fault || notice}</p>
+    <details className="sync-details"><summary>სინქრონიზაციის დეტალები</summary>
     <p className="status-note">სტარტის წინსწრება {timing.lead("start")} ms · გადახვევის კომპენსაცია {timing.lead("seek")} ms · სიჩქარის კორექციები {pulseCount.current}</p>
     {fresh && autoSync && <p className="status-note" role="status">{g.count < 2
       ? "ველოდებით მეორე პლეერის მონაცემებს."
       : !g.follow ? "ეს პლეერი ჯგუფის დროის საყრდენია."
       : "ავტომატური სინქრონიზაცია ჩართულია."}</p>}
     {fresh && <p className="status-note">აქტიური პლეერები {g.count} · ჯგუფის მედიანა ოთახის საათთან {Math.round(g.median * 1000)} ms · ავტომატური გადახვევები {corrections.current}</p>}
-    <p className="status-note" role="status">{fault || notice}</p>
-    <p className="status-note">YouTube-ის ხილული პლეერი. სინქრონიზაცია მიახლოებითია.</p>
+    <p className="status-note">YouTube-ის სინქრონიზაცია მიახლოებითია.</p>
+    </details>
   </>;
 }
 
 export function YouTubePanel(props: PanelProps) {
-  const [armedRoom, setArmedRoom] = useState<string | null>(null);
+  const {armed, onArm} = props;
   const { room } = props;
   const emit = useRef(props.onTelemetry);
   emit.current = props.onTelemetry;
@@ -498,16 +528,16 @@ export function YouTubePanel(props: PanelProps) {
   }, [room.id, room.videoId]);
 
   return <section className="panel player-panel" aria-label="YouTube პლეერი">
-    <div className="panel-heading"><h2 className="panel-title">YouTube პლეერი</h2></div>
+    <div className="panel-heading video-title"><span>YouTube</span><h2 className="panel-title">{room.videoTitle?.replace(/^YouTube · /,"") || "ოთახის პლეერი"}</h2></div>
     {room.videoId
-      ? <ActivePlayer key={room.id + "/" + room.videoId} {...props} videoId={room.videoId}
-          optedIn={armedRoom === room.id} optIn={() => setArmedRoom(room.id)} />
+      ? <ActivePlayer key={room.id} {...props} videoId={room.videoId}
+          optedIn={armed} optIn={onArm} />
       : <><div className="player-stage player-empty"><p>{props.role === "host"
           ? "ვიდეოს დასამატებლად ჩასვი YouTube ბმული."
           : "მასპინძელი ჯერ ვიდეოს არჩევს."}</p></div>
           {props.role === "guest" && <div className="player-controls">
-            <button className="btn btn-primary" disabled={armedRoom === room.id || !props.connected}
-              onClick={() => setArmedRoom(room.id)}>{armedRoom === room.id
+            <button className="btn btn-primary" disabled={armed || !props.connected}
+              onClick={onArm}>{armed
                 ? "დაკვრისთვის მზადაა" : "ხმის ჩართვა ამ ტელეფონზე"}</button></div>}</>}
   </section>;
 }

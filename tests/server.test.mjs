@@ -136,3 +136,62 @@ test('static room routes, HTTPS room origin, microphone policy and missing room'
   visitor.send({ type: 'join', roomId: 'missing' });
   assert.equal((await visitor.next('error')).code, 'room_not_found');
 });
+
+test('YouTube queue stays independent until host starts the exact head once for all clients', async t => {
+  let clock = 100
+  const {createRoom,connect} = await fixture(t,{now:()=>clock})
+  const {roomId,hostToken}=await createRoom()
+  const h=await connect(), g=await connect()
+  h.send({type:'join',roomId,hostToken})
+  await h.next('welcome')
+  g.send({type:'join',roomId})
+  await g.next('welcome')
+  await h.next('presence')
+  const command=(requestId,action,version,extra={})=>({type:'command',requestId,action,version,...extra})
+  const both=async type=>{
+    const msg=await h.next(type)
+    assert.deepEqual(await g.next(type),msg)
+    return msg
+  }
+  h.send(command('a','track',0,{videoId:'u5CVsCnxyXg'}))
+  await both('state')
+  h.send(command('b','play',1))
+  const first=(await both('state')).room
+  clock+=6000
+  const item={id:'yt:XFkzRNyygfk',title:'Creep',artist:'Radiohead'}
+  const add=tracks=>({type:'queue',op:'add',tracks})
+  g.send(add([item]))
+  assert.equal((await g.next('error')).code,'forbidden')
+  h.send(add([{...item,id:'yt:illegal'}]))
+  assert.equal((await h.next('error')).code,'bad_queue')
+  h.send(add([item,item]))
+  const {queue}=await both('queue')
+  const late=await connect()
+  late.send({type:'join',roomId})
+  const welcome=await late.next('welcome')
+  assert.deepEqual(welcome.room,first)
+  assert.deepEqual(welcome.queue,queue)
+  await both('presence')
+  const videoId=item.id.slice(3)
+  h.send(command('wrong','youtubePlay',2,{videoId,queueKey:queue[1].key}))
+  assert.equal((await h.next('error')).code,'queue_changed')
+  const start=command('c','youtubePlay',2,{videoId,queueKey:queue[0].key})
+  g.send(start)
+  assert.equal((await g.next('error')).code,'forbidden')
+  h.send(start)
+  assert.deepEqual((await both('queue')).queue,[queue[1]])
+  const next=(await both('state')).room
+  assert.equal(next.playing,true)
+  assert.equal(next.videoId,videoId)
+  assert.equal(next.videoTitle,item.title)
+  assert.equal(next.version,3)
+  assert.ok(next.anchorServerMs>clock)
+  assert.equal(next.anchorMediaSec,0)
+  h.send(start)
+  assert.deepEqual((await h.next('state')).room,next)
+  h.send(command('repeat','youtubePlay',3,{videoId,queueKey:queue[1].key}))
+  assert.deepEqual((await both('queue')).queue,[])
+  assert.notEqual((await both('state')).room.videoSequence,next.videoSequence)
+  h.send(command('end','end',4))
+  assert.equal((await both('state')).room.playing,false)
+})

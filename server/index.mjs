@@ -178,7 +178,7 @@ export function createBeatroomServer({
     const item = room.queue[0];
     if (room.next && (!state.playing || item?.key !== room.next.key || room.next.version !== state.version))
       cancelNext(room);
-    if (!state.playing || !state.file?.stream || !item || !room.members.size ||
+    if (!state.playing || !state.file?.stream || !item || item.id.startsWith('yt:') || !room.members.size ||
         !room.audio?.duration || room.audio.failed) return;
     const at = state.anchorServerMs + (room.audio.duration-state.anchorMediaSec)*1000;
     if (!room.next) {
@@ -541,7 +541,7 @@ export function createBeatroomServer({
         const index = list.findIndex(t=>t.key === msg.key);
         if (msg.op === 'add' && Array.isArray(msg.tracks)) {
           if (msg.tracks.length + list.length > 60 || !msg.tracks.every(t=>
-            typeof t?.id === 'string' && /^(local|ov|jm|au|ia|sample|cc|net|wm|jw|sb|ht):[a-zA-Z0-9_.-]{1,80}$/.test(t.id)
+            typeof t?.id === 'string' && (/^yt:[a-zA-Z0-9_-]{11}$/.test(t.id) || /^(local|ov|jm|au|ia|sample|cc|net|wm|jw|sb|ht):[a-zA-Z0-9_.-]{1,80}$/.test(t.id))
             && typeof t.title === 'string' && typeof t.artist === 'string'))
             return fail('bad_queue','Invalid queue','queue');
           for (const t of msg.tracks) list.push({key:randomBytes(8).toString('hex'),id:t.id,
@@ -570,7 +570,11 @@ export function createBeatroomServer({
       if (msg.musicId && (!music || !(music.url || music.catalogId) ||
           action !== (music.catalogId ? 'catalog' : 'https')))
         return fail('music_unavailable','Unavailable',requestId);
-      if (msg.queueKey && (!music || !room.queue.some(t=>t.key===msg.queueKey && t.id===music.id)))
+      const youtube = action === 'youtubePlay';
+      const head = room.queue[0];
+      if (youtube && msg.queueKey && (typeof videoId !== 'string' || head?.key !== msg.queueKey || head.id !== 'yt:' + videoId))
+        return fail('queue_changed','Queue changed',requestId,true);
+      if (!youtube && msg.queueKey && (!music || !room.queue.some(t=>t.key===msg.queueKey && t.id===music.id)))
         return fail('music_unavailable','Queue changed',requestId);
       if (action === 'catalog' && !music) {
         const selected = catalog.get(music?.catalogId ?? msg.catalogId);
@@ -605,12 +609,21 @@ export function createBeatroomServer({
           const s = owner.state;
           return s.anchorMediaSec + (s.playing ? Math.max(0, now() - s.anchorServerMs) / 1000 : 0);
         });
-      } else if (action === 'track') {
+      } else if (action === 'track' || youtube) {
         if (typeof videoId !== 'string' || !videoIdPattern.test(videoId)) {
           return fail('invalid_video', 'ვიდეოს იდენტიფიკატორი არასწორია.', requestId);
         }
         releaseAudio(room);
-        room.state = { ...state, videoId, file: null, playing: false, anchorMediaSec: 0, anchorServerMs: received };
+        const title = msg.queueKey ? head.title : typeof msg.title === 'string' ? msg.title.slice(0,160) : '';
+        room.state = { id:state.id, version:state.version, videoId, videoTitle:title,
+          videoSequence:state.version+1, file:null, playing:youtube, anchorMediaSec:0,
+          anchorServerMs:received + (youtube ? Math.max(startLeadMs, 2500) : 0) };
+        if (msg.queueKey) {
+          room.queue.shift();
+          broadcast(room,{type:'queue',queue:room.queue});
+        }
+      } else if (action === 'end' && state.videoId && state.playing) {
+        room.state = {...state,playing:false,anchorServerMs:received,anchorMediaSec:0};
       } else if (action === 'end' && state.file && (state.playing || state.file.stream)) {
         if (state.file.stream) releaseAudio(room);
         room.state = { ...state, file: state.file.stream ? null : state.file, playing: false, anchorMediaSec: 0, anchorServerMs: received };

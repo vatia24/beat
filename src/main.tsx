@@ -10,7 +10,7 @@ import QRCode from "qrcode";
 import "@fontsource-variable/noto-sans-georgian";
 import "@fontsource/barlow-condensed/latin-700.css";
 import "./style.css";
-import Library, { Credit, Queue } from './Library'
+import Library, { Credit, Queue, PlaylistSelect, usePlaylists, type Playlists } from './Library'
 import { roomAudio, closeRoomAudio } from './roomAudio'
 import { openRecord } from './openverse'
 import { musicUrl } from './endpoints'
@@ -229,16 +229,20 @@ function Share({ id }: { id: string }) {
     </section>
   );
 }
-function TrackForm({ choose, chooseCatalog, disabled, current, stream }: {
+type VideoResult = { id:string; title:string; channel:string; thumbnail:string }
+function TrackForm({ choose, chooseCatalog, disabled, current, stream, session, store, openLists }: {
+  session: ReturnType<typeof useRoom>;
+  store: Playlists;
+  openLists: () => void;
   stream: boolean;
-  choose: (id: string) => boolean;
+  choose: (id: string, title?: string) => boolean;
   chooseCatalog: (id: string) => boolean;
   disabled: boolean;
   current: string | null;
 }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
-  const [results, setResults] = useState<{ id: string; title: string; channel: string; thumbnail: string }[]>([]);
+  const [results, setResults] = useState<VideoResult[]>([]);
   const [catalog, setCatalog] = useState<{ id: string; name: string; youtubeId: string | null }[]>([]);
   const [matchedVideo, setMatchedVideo] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
@@ -322,8 +326,10 @@ function TrackForm({ choose, chooseCatalog, disabled, current, stream }: {
     }
   }
 
+  const videos:VideoResult[] = matchedVideo ? [{ id:matchedVideo, title:'YouTube · '+matchedVideo,
+    channel:'', thumbnail:'https://i.ytimg.com/vi/'+matchedVideo+'/default.jpg' }] : results
   return <form onSubmit={submit} className="track-form">
-    <label htmlFor="yt-link">{current ? "მოძებნეთ ან შეცვალეთ ვიდეო" : "სიმღერის ძიება ან YouTube ბმული"}</label>
+    <label htmlFor="yt-link">{current ? "შემდეგი სიმღერა" : "მოძებნე სიმღერა"}</label>
     <div className="input-line">
       <input id="yt-link" maxLength={4096} enterKeyHint="search" type="search" autoCapitalize="none" spellCheck={false}
         placeholder="სიმღერის სახელი ან YouTube ბმული" value={value}
@@ -332,6 +338,7 @@ function TrackForm({ choose, chooseCatalog, disabled, current, stream }: {
         {searching ? "იძებნება…" : parseYoutubeId(value) ? "არჩევა" : "ძიება"}
       </button>
     </div>
+    {!videos.length && !error && !stream && <p className="status-note">აირჩიე ვიდეო ან დაამატე რიგში. რიგი ავტომატურად გაგრძელდება.</p>}
     {error && <p className="error" role="alert">{error}</p>}
     {catalog.length > 0 && <><p className="status-note">Beatroom-ის აუდიო · ზუსტი პლეერი</p>
       <ul className="youtube-results">{catalog.map(item => <li key={item.id}>
@@ -339,20 +346,34 @@ function TrackForm({ choose, chooseCatalog, disabled, current, stream }: {
           if (chooseCatalog(item.id)) { setCatalog([]); setResults([]); setMatchedVideo(null); setValue(''); }
         }}>{item.name} · Beatroom-ის პლეერით დაკვრა</button>
       </li>)}</ul></>}
-    {matchedVideo && <button type="button" className="btn btn-secondary" disabled={disabled} onClick={() => {
-      if (choose(matchedVideo)) { setCatalog([]); setMatchedVideo(null); setValue(''); }
-    }}>YouTube-ის ხილული პლეერით დაკვრა</button>}
-    {results.length > 0 && <p className="status-note" role="status">{current
-      ? "ვიდეოს არჩევა მიმდინარე ტრეკს შეცვლის. ახალი ტრეკი საერთო სტარტით გაუშვი."
-      : "YouTube · მიახლოებითი სინქრონიზაცია"}</p>}
-    {results.length > 0 && <ul className="youtube-results">{results.map(item => <li key={item.id}>
-      <button type="button" className="youtube-result" disabled={disabled || (item.id === current && !stream)} onClick={() => {
-        if (choose(item.id)) { setResults([]); setCatalog([]); setValue(""); }
-      }}>
-        {item.thumbnail && <img src={item.thumbnail} width="80" height="60" alt="" />}
-        <span><strong>{item.title}</strong><br />{item.channel}<br /><small>{item.id === current && !stream ? "არჩეულია" : current && !stream ? "შეცვალე ტრეკი" : "არჩევა"}</small></span>
-      </button>
-    </li>)}</ul>}
+    {videos.length>0 && !stream && <div className="music-row save-target">
+      <span>შენახვა</span><PlaylistSelect store={store}/>
+      <button type="button" onClick={openLists}>+ ახალი ფლეილისტი</button>
+    </div>}
+    {!stream && store.notice && <small className="saved-note" role="status">{store.notice}</small>}
+    {videos.length>0 && <ul className="youtube-results">{videos.map(item=>{
+      const song:Song={id:'yt:'+item.id,title:item.title,artist:item.channel,source:'YouTube',playable:true}
+      const saved=store.list?.songs.some(t=>t.id===song.id)
+      const queued=session.queue.filter(t=>t.id===song.id).length
+      const selected=item.id===current && !stream
+      return <li key={item.id} className="video-result">
+        {item.thumbnail && <img src={item.thumbnail} alt="" width="104" height="68"/>}
+        <div className="credit"><strong>{item.title}</strong><small>{item.channel}</small></div>
+        <div className="music-row video-actions">
+          <button type="button" disabled={disabled || selected} onClick={()=>choose(item.id,item.title)}>
+            {selected ? 'არჩეულია' : stream ? 'არჩევა' : current ? 'შეცვალე ტრეკი' : 'არჩევა'}
+          </button>
+          {!stream && <>
+            <button type="button" className="add-queue" disabled={disabled} onClick={()=>session.editQueue('add',undefined,[song])}>
+              {queued ? '+ რიგში ('+queued+')' : '+ რიგში'}
+            </button>
+            <button type="button" disabled={saved} onClick={()=>store.addSong(song)}>
+              {saved ? '✓ შენახულია' : '+ ფლეილისტში'}
+            </button>
+          </>}
+        </div>
+      </li>
+    })}</ul>}
   </form>;
 }
 
@@ -413,7 +434,8 @@ function Room({ id }: { id: string }) {
     target: number | null;
   }>({ v: -1, localMs: 0, serverMs: null, data: { position: null, state: "WAITING" }, target: null });
   const [now, setNow] = useState<number | null>(null);
-  const [source, setSource] = useState<"music" | "file" | "youtube" | "stream" | "https" | null>(null);
+  const playlists = usePlaylists()
+  const [source, setSource] = useState<"lists" | "music" | "file" | "youtube" | "stream" | "https" | null>(null);
   const [uploading, setUploading] = useState(false);
   const [localReady, setLocalReady] = useState<string | null>(null);
   const onReadyChange = useCallback((fileId: string, ready: boolean) => {
@@ -436,7 +458,7 @@ function Room({ id }: { id: string }) {
     return () => clearInterval(timer);
   }, [serverNow]);
   const isHost = role === "host";
-  const sourceTab = source ?? (room?.file?.music ? "music" : room?.file?.direct ? "https" : room?.file?.stream ? "stream" : room?.videoId ? "youtube" : room?.file ? "file" : "music");
+  const sourceTab = source ?? (room?.file?.music ? "music" : room?.file?.direct ? "https" : room?.file?.stream ? "stream" : room?.file ? "file" : "youtube");
   const boundary = useRef<{id:string; until:number} | null>(null)
   const headId = session.queue[0]?.id
   useEffect(()=>{
@@ -456,6 +478,12 @@ function Room({ id }: { id: string }) {
   useEffect(()=>()=>closeRoomAudio(),[id])
   async function playMusic(song: Song | QueueItem) {
     if (!room || resolving || !connected || commandPending) return
+    if (song.id.startsWith('yt:')) {
+      setMusicError('')
+      sendCommand('youtubePlay', song.id.slice(3), { title:song.title,
+        queueKey:'key' in song ? song.key : undefined, version:room.version })
+      return
+    }
     setResolving(true)
     setMusicError('')
     try {
@@ -501,16 +529,18 @@ function Room({ id }: { id: string }) {
   }
   const matched = sample.v === room?.version;
   const d = matched ? sample.data : { position: null, state: "WAITING" };
+  const startedVersion = useRef(-1)
   useEffect(() => {
-    if (!room?.file) endSentFor.current = -1;
-  }, [room?.file?.id]);
-  useEffect(() => {
-    if (!isHost || !active || !room?.file || !room.playing || !matched || d.state !== "ENDED") return;
-    if (room.upcoming || endSentFor.current === room.version) return;
-    endSentFor.current = room.version;
+    if (!room || !matched || !room.playing) return
+    if (d.state === 'PLAYING') startedVersion.current = room.version
+    if (!isHost || !active || resolving || d.state !== 'ENDED' || room.upcoming ||
+        endSentFor.current === room.version) return
+    // Do not consume another item if a previous iframe delivers a late ENDED.
+    if (room.videoId && startedVersion.current !== room.version) return
+    endSentFor.current = room.version
     if (session.queue.length) void playMusic(session.queue[0])
-    else sendCommand("end", undefined, { version: room.version });
-  }, [isHost, active, room, matched, d.state, sendCommand]);
+    else sendCommand('end', undefined, { version: room.version })
+  }, [isHost, active, room, matched, d.state, sendCommand, resolving, session.queue])
   const drift =
     connected &&
     matched &&
@@ -546,27 +576,24 @@ function Room({ id }: { id: string }) {
             {session.error}
           </p>
         )}
-        <div className="room-grid">
-          <div className="room-left">
+        <div className={"room-grid"+(room?.videoId ? " video-layout" : "")}>
+          <div className={"room-left"+(room?.videoId ? " with-video" : "")}>
             {isHost && room && token && (
               <div className="panel track-panel">
                 <div className="source-choice" role="group" aria-label="ტრეკის წყარო">
-                  <button type="button" disabled={uploading} aria-pressed={sourceTab === "music"}
-                    onClick={() => setSource("music")}>მუსიკა</button>
-                  <button type="button" disabled={uploading} aria-pressed={sourceTab === "file"}
-                    onClick={() => setSource("file")}>აუდიოფაილი</button>
-                  <button type="button" disabled={uploading} aria-pressed={sourceTab === "https"}
-                    onClick={() => setSource("https")}>HTTPS ბმული</button>
-                  <button type="button" disabled={uploading} aria-pressed={sourceTab === "youtube"}
-                    onClick={() => setSource("youtube")}>YouTube</button>
+                  <button disabled={uploading} aria-pressed={sourceTab==="youtube"} onClick={()=>setSource("youtube")}>YouTube</button>
+                  <button disabled={uploading} aria-pressed={sourceTab==="lists"} onClick={()=>setSource("lists")}>ფლეილისტები · {playlists.lists.length}</button>
+                  <button disabled={uploading} aria-pressed={sourceTab==="music"} onClick={()=>setSource("music")}>მუსიკა</button>
+                  <button disabled={uploading} aria-pressed={sourceTab==="file"} onClick={()=>setSource("file")}>აუდიოფაილი</button>
+                  <button disabled={uploading} aria-pressed={sourceTab==="https"} onClick={()=>setSource("https")}>HTTPS ბმული</button>
                   {session.streaming && <button type="button" disabled={uploading} aria-pressed={sourceTab === "stream"}
                     onClick={() => setSource("stream")}>yt-dlp</button>}
                 </div>
                 {sourceTab === "stream" && <p className="status-note">YouTube აუდიო · ჩართეთ ხმა ორივე ტელეფონზე და დაელოდეთ 5-წამიან ბუფერს.</p>}
-                <div hidden={sourceTab !== "music"}>
-                  <Library session={session} play={playMusic} busy={!connected || commandPending || resolving || uploading}/>
+                <div hidden={sourceTab !== "music" && sourceTab !== "lists"}>
+                  <Library store={playlists} tab={sourceTab==='lists'?'lists':'search'} session={session} play={playMusic} busy={!connected || commandPending || resolving || uploading}/>
                 </div>
-                {sourceTab === "music" ? null : sourceTab === "https" ? (
+                {sourceTab === "https" ? (
                   <form className="track-form" onSubmit={event => {
                     event.preventDefault();
                     const audioUrl = String(new FormData(event.currentTarget).get("audioUrl")).trim();
@@ -585,17 +612,23 @@ function Room({ id }: { id: string }) {
                   <FileUpload room={room} token={token} busy={uploading} setBusy={setUploading}
                     onStart={() => { selection.current = { version: room.version + 1, at: performance.now() }; }}
                     disabled={!connected || commandPending} />
-                ) : <TrackForm
-                  key={sourceTab} stream={sourceTab === "stream"}
+                ) : null}
+                <div hidden={sourceTab !== "youtube" && sourceTab !== "stream"}>
+                <TrackForm store={playlists} session={session} openLists={()=>{
+                  setSource("lists");
+                  requestAnimationFrame(()=>document.querySelector<HTMLInputElement>(".track-panel input[aria-label='ახალი ფლეილისტი']")?.focus());
+                }}
+                  key={sourceTab==="stream"?"stream":"youtube"} stream={sourceTab === "stream"}
                   current={room?.videoId ?? null}
-                  choose={(v) => {
-                    if (!sendCommand(sourceTab === "stream" ? "stream" : "track", v)) return false;
+                  choose={(v,title) => {
+                    if (!sendCommand(sourceTab === "stream" ? "stream" : "track", v,{title})) return false;
                     selection.current = { version: room.version + 1, at: performance.now() };
                     return true;
                   }}
                   chooseCatalog={(id) => sendCommand("catalog", undefined, { catalogId: id })}
                   disabled={!connected || commandPending}
-                />}
+                />
+                </div>
               </div>
             )}
             {musicError && <p className="error" role="alert">{musicError}</p>}
@@ -603,7 +636,7 @@ function Room({ id }: { id: string }) {
             {room?.file?.music && <div className="panel"><Credit song={room.file.music}/>
               {auto === room.version && <small>ბუფერის შევსების შემდეგ დაკვრა ავტომატურად დაიწყება.</small>}
             </div>}
-            <Queue session={session} play={playMusic} busy={!connected || commandPending || resolving || uploading}/>
+
             {isHost && room?.file?.stream && (
               <button className="btn btn-secondary" disabled={!connected || commandPending}
                 onClick={() => sendCommand("end", undefined, { version: room.version })}>
@@ -620,8 +653,8 @@ function Room({ id }: { id: string }) {
                 serverNow={serverNow} onTelemetry={onTelemetry} onReadyChange={onReadyChange}
                 onPlaybackSample={onPlaybackSample} />
             ) : room && !room.videoId ? (
-              <div className="panel player-panel">
-                <p role="status">{isHost ? "აირჩიე ტრეკი" : "მასპინძელი არჩევს ტრეკს"}</p>
+              <div className="panel player-panel" hidden={isHost}>
+                <p role="status">მასპინძელი არჩევს ტრეკს</p>
                 {!isHost && (unlocked ? <small>ხმა ჩართულია ამ ტელეფონზე</small> :
                   <button className="btn btn-primary" onClick={()=>void roomAudio().resume().then(()=>setUnlocked(true),()=>setUnlocked(false))}>
                     ხმის ჩართვა ამ ტელეფონზე
@@ -631,12 +664,14 @@ function Room({ id }: { id: string }) {
               <>
               <YouTubePanel group={session.group} reportYoutube={session.reportYoutube}
                 room={room}
+                armed={unlocked}
+                onArm={()=>setUnlocked(true)}
                 role={role}
                 connected={connected}
                 serverNow={serverNow}
                 onTelemetry={onTelemetry}
               />
-              {isHost && room.videoId && <button type="button" className="btn btn-secondary"
+              {isHost && room.videoId && <button type="button" className="btn btn-secondary find-next"
                 onClick={() => {
                   setSource("youtube");
                   requestAnimationFrame(() => {
@@ -644,7 +679,7 @@ function Room({ id }: { id: string }) {
                     input?.focus({ preventScroll: true });
                     input?.scrollIntoView({ block:"start" });
                   });
-                }}>YouTube-ზე სხვა სიმღერის ძიება</button>}
+                }}>＋ სხვა სიმღერის ძიება</button>}
               </>
             ) : (
               <div className="panel">
@@ -660,7 +695,7 @@ function Room({ id }: { id: string }) {
               <HostSyncPanel room={room} roster={session.roster} samples={session.participantSamples}
                 nowMs={now} />
             )}
-            {isHost && room && (
+            {isHost && room && (room.videoId || room.file) && (
               <section className="panel transport">
                 <div>
                   <h2 className="panel-title">ოთახის მართვა</h2>
@@ -703,9 +738,10 @@ function Room({ id }: { id: string }) {
             )}
           </div>
           <aside className="room-side">
+            <Queue session={session} play={playMusic} busy={!connected || commandPending || resolving || uploading}/>
             {room && <Share id={id} />}
-            <section className="panel diagnostics">
-              <h2 className="panel-title">დიაგნოსტიკა</h2>
+            <details className="panel diagnostics">
+              <summary className="panel-title">დიაგნოსტიკა</summary>
               <dl>
                 {[
                   [
@@ -736,7 +772,7 @@ function Room({ id }: { id: string }) {
               {room && <Diagnostics room={room} sample={sample} rtt={session.rtt}
                 age={session.sampleAge(sample.localMs)} role={role}
                 playClick={playClick.current} selection={selection.current} />}
-            </section>
+            </details>
           </aside>
         </div>
       </main>

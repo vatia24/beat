@@ -4,7 +4,7 @@ import { roomSocketUrl } from './endpoints'
 import type { PlaybackSamplePayload, StoredSample } from './sync-diagnostics'
 
 export type { RoomSnapshot } from './protocol'
-export type RoomAction = 'track' | 'catalog' | 'stream' | 'https' | 'play' | 'pause' | 'end'
+export type RoomAction = 'youtubePlay' | 'track' | 'catalog' | 'stream' | 'https' | 'play' | 'pause' | 'end'
 export type Role = 'host' | 'guest'
 export type StartPolicy = 'together' | 'ready'
 
@@ -38,6 +38,7 @@ export interface RosterEntry {
 function explainError(code: string) {
   switch (code) {
     case 'music_unavailable': return 'ტრეკი აღარ არის ხელმისაწვდომი. განაახლე ძიება.'
+    case 'queue_changed': return 'რიგი შეიცვალა. კვლავ აირჩიე შემდეგი ტრეკი.'
     case 'bad_queue': return 'რიგში მაქსიმუმ 60 ტრეკს დაამატებ.'
     case 'invalid_audio_url': return 'ჩასვი აუდიოფაილის პირდაპირი საჯარო HTTPS ბმული.'
     case 'stream_cooldown': return 'ბმულის შეცვლამდე დაელოდე 3 წამს და ისევ სცადე.'
@@ -338,7 +339,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
     }
   }, [roomId, hostToken, clearCommand])
 
-  const sendCommand = useCallback((action: RoomAction, videoId?: string, options?: { startPolicy?: StartPolicy; version?: number; catalogId?: string; audioUrl?: string; record?: object; musicId?: string; queueKey?: string }) => {
+  const sendCommand = useCallback((action: RoomAction, videoId?: string, options?: { startPolicy?: StartPolicy; version?: number; catalogId?: string; audioUrl?: string; record?: object; musicId?: string; queueKey?: string; title?: string }) => {
     const ws = socket.current
     const state = snapshot.current
     if (!ws || ws.readyState !== WebSocket.OPEN || !state || !canControl.current || pending.current) return false
@@ -354,7 +355,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
     ws.send(JSON.stringify({
       type: 'command',
       action,
-      record: options?.record, musicId: options?.musicId, queueKey: options?.queueKey,
+      title: options?.title, record: options?.record, musicId: options?.musicId, queueKey: options?.queueKey,
       videoId,
       ...(action === 'https' ? { audioUrl: options?.audioUrl } : {}),
       ...(action === 'catalog' ? { catalogId: options?.catalogId } : {}),

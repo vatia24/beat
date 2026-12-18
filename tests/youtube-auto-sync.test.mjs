@@ -135,3 +135,47 @@ test('only substantial errors pause, with a separate lead used for that path',()
   assert.equal(run(.020,.018,t=>Math.min(1,t)),null)
   assert.deepEqual(run(.020,.018),[600,10.09,false])
 })
+
+function observe(sync, from, to, ms, track=1, buffered=true, version=1, reference=t=>t) {
+  const commands=[]
+  for(let t=from;t<to;t+=300){
+    const error=typeof ms==='function'?ms(t):ms
+    const seek=sync.sample(t,10,10+error/1000,200,version,reference(t),.018,false,.09,.082,track,buffered)
+    if(seek!=null)commands.push([t,seek,sync.usePause,sync.usedFinePause])
+  }
+  return commands
+}
+
+test('one buffered precision pause per track, even across resume and reset',()=>{
+  for (const ms of [-20,-15,17,20]){
+    const s=new YouTubeAutoSync()
+    assert.deepEqual(observe(s,0,30000,ms),[[3600,10.082,true,true]])
+    s.restart()
+    assert.deepEqual(observe(s,30000,93000,ms,1,true,2),[])
+    assert.equal(observe(s,93000,100000,-120).length,1)
+  }
+})
+test('no precision pause on jitter, stale samples, shallow buffers or a short plateau',()=>{
+  const s=new YouTubeAutoSync()
+  for(const ms of [10,14,22,t=>t%600?18:-18,t=>t%600?13:22])
+    assert.deepEqual(observe(s,0,9000,ms),[])
+  assert.deepEqual(observe(s,10000,20000,17,1,true,1,()=>123),[])
+  assert.deepEqual(observe(s,20000,30000,17,1,false),[])
+  assert.deepEqual(observe(s,30000,33000,17),[])
+  s.reset()
+  assert.deepEqual(observe(s,33000,36000,17),[])
+})
+test('manual sync delays refinement and rapid track changes share a cooldown',()=>{
+  const s=new YouTubeAutoSync()
+  s.interrupted(0)
+  assert.deepEqual(observe(s,0,18000,-18),[[15600,10.082,true,true]])
+  assert.deepEqual(observe(s,18000,75000,17,2,true,2),[])
+  assert.deepEqual(observe(s,75000,81000,17,2,true,2),[[79200,10.082,true,true]])
+})
+
+test('a few outliers in a steady two-player trace do not prevent refinement',()=>{
+  const s=new YouTubeAutoSync()
+  const trace=[17,18,13,16,20,17,18,19,24,15,19,16,17,18,17,16,19]
+  const commands=trace.map((ms,i)=>s.sample(i*310,10,10.017,200,1,i*310,.025,false,.09,.082,1,true,ms))
+  assert.deepEqual(commands.filter(x=>x!=null),[10.082])
+})

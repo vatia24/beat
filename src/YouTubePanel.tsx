@@ -123,17 +123,18 @@ function ActivePlayer(props: PanelProps & {
   const finishManual = useCallback((message?: string) => {
     if (!manual.current) return;
     manual.current = null;
+    automatic.current.interrupted(performance.now());
     quietUntil.current = performance.now() + 4000;
     automatic.current.restart();
     setChecking(false);
     if (message) setNotice(message);
   }, []);
 
-  const scheduleSeek = useCallback((p: YouTubePlayer, now:number, destination:number) => {
+  const scheduleSeek = useCallback((p: YouTubePlayer, now:number, destination:number, fine = false) => {
     const {room, reportYoutube, videoId} = latest.current;
     const local = performance.now();
     const bufferedUntil = p.getDuration() * p.getVideoLoadedFraction();
-    const wait = bufferedUntil > destination + 1 ? 190 : 300;
+    const wait = bufferedUntil > destination + 1 ? (fine ? 145 : 190) : 300;
     const job = new ScheduledSeek(room.version, now, local, destination, wait);
     scheduled.current = job;
     scheduledCount.current++;
@@ -595,14 +596,16 @@ function ActivePlayer(props: PanelProps & {
         return;
       }
       const desired = target + g.reference + trim.current / 1000;
-      const seek = automatic.current.sample(local, desired, position, p.getDuration(), room.version,
-        g.peerAt, timing.precisionSeek() ? 0.018 : 0.025, startup, timing.lead("seek") / 1000, timing.lead("scheduled") / 1000);
+      const duration = p.getDuration();
+      const seek = automatic.current.sample(local, desired, position, duration, room.version,
+        g.peerAt, timing.precisionSeek() ? 0.018 : 0.025, startup, timing.lead("seek") / 1000, timing.lead("scheduled") / 1000,
+        cued.current, duration * p.getVideoLoadedFraction() > desired + 2, g.count === 2 ? g.deltaMs ?? undefined : undefined);
       if (seek !== null) {
         stableSince.current = null;
         seekSettles.current = local + 850;
         corrections.current++;
         if (automatic.current.usePause) {
-          scheduleSeek(p,now,seek);
+          scheduleSeek(p,now,seek,automatic.current.usedFinePause);
           return;
         }
         const destination = seek;
@@ -793,6 +796,7 @@ function ActivePlayer(props: PanelProps & {
       <p>პლეერების პოზიციების სხვაობა მორგებამდე {g.rawDeltaMs} ms</p>}
     {launch.current.version === props.room.version && <p>პირველი წამის ბოლო შეფასება {launch.current.firstSecond == null ? "—" : launch.current.firstSecond + " ms"} · მიზანი ±10 ms</p>}
     {launch.current.version === props.room.version && <p>სტარტის წინსწრება {Math.round(launch.current.lead)} ms · გამოსვლის შესწორება {launch.current.shift} ms · ზედიზედ 3 შეფასება ±15 ms-ში {launch.current.alignedMs == null ? "ჯერ არ დაფიქსირებულა" : (launch.current.alignedMs/1000).toFixed(2) + " წამში"}</p>}
+    <p>15–20 ms · {automatic.current.attemptedFor(sequence) ? "ზუსტი კორექცია უკვე ვცადეთ" : "მაქსიმუმ ერთი მოკლე პაუზა ამ ტრეკზე"}</p>
     <p>პაუზით გასწორება {scheduledCount.current} · გაშვების წინსწრება {timing.lead("scheduled")} ms</p>
     <p className="status-note">შემდეგი სტარტის საბაზისო წინსწრება {timing.lead("start")} ms · გადახვევის კომპენსაცია {timing.lead("seek")} ms · სინქრონიზაცია 1× სიჩქარეზე</p>
     {fresh && autoSync && <p className="status-note" role="status">{g.count < 2

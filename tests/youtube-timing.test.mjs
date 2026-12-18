@@ -37,3 +37,15 @@ test('rate pulse follows stable signed drift with a cooldown, bound and supporte
   assert.deepEqual(run(14000,110),{rate:0.75,duration:280})
   assert.equal(run(25000,500),undefined)
 })
+
+test('ineffective acceleration is lengthened once then backs off',()=>{
+  const pulse=new RatePulse()
+  const run=t=>Array.from({length:5},(_,i)=>pulse.plan(t+i*350,-30,[1,1.25])).at(-1)
+  assert.equal(run(0).duration,82)
+  run(2600)
+  assert.equal(run(8000).duration,164)
+  run(10600)
+  assert.equal(run(16000),undefined)
+  pulse.restart()
+  assert.equal(run(17000).duration,82)
+})

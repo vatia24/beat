@@ -50,10 +50,51 @@ export class YouTubeTiming {
 export class RatePulse {
   private samples:number[] = []
   private next = 0
-  reset(){ this.samples = [] }
+  private trial?: { at:number; error:number; rate:number; duration:number; after:number[] }
+  private penalties = new Map<number,number>()
+  private failures = 0
+
+  reset(){
+    this.samples = []
+    this.trial = undefined
+  }
+
+  restart(){
+    this.reset()
+    this.next = 0
+    this.failures = 0
+    this.penalties.clear()
+  }
+
+  // Compare settled progress with the theoretical time gained at the requested
+  // rate. Some iframe players lose time switching rates, especially on speed-up.
+  private evaluate(now:number, errorMs:number) {
+    const trial = this.trial
+    if (!trial || now - trial.at < 1100) return
+    if (now - trial.at > 4000 || Math.abs(errorMs - trial.error) > 150) {
+      this.trial = undefined
+      return
+    }
+    trial.after.push(errorMs)
+    if (trial.after.length < 4) return
+    this.trial = undefined
+    const a = trial.after.sort((x,y)=>x-y)
+    if (a[3]-a[0] > 22) return
+    const after = (a[1]+a[2])/2
+    const lost = trial.duration - (after-trial.error)/(trial.rate-1)
+    this.penalties.set(trial.rate, Math.max(-80, Math.min(140, lost)))
+    this.failures = Math.abs(after) > Math.abs(trial.error)-6 ? this.failures+1 : 0
+    if (this.failures >= 2) {
+      this.next = now + 45000
+      this.failures = 0
+    }
+  }
+
   plan(now:number, errorMs:number, rates:number[]){
-    if (!Number.isFinite(errorMs) || now < this.next || Math.abs(errorMs)<24 || Math.abs(errorMs)>=120) {
-      this.reset()
+    if (!Number.isFinite(errorMs)) { this.reset(); return }
+    this.evaluate(now,errorMs)
+    if (now < this.next || Math.abs(errorMs)<24 || Math.abs(errorMs)>=120) {
+      this.samples = []
       return
     }
     this.samples.push(errorMs)
@@ -64,8 +105,11 @@ export class RatePulse {
     const rate = rates.filter(r => r >= 0.75 && r <= 1.25 && (1-r)*a[2]>0)
       .sort((x,y)=>Math.abs(x-1)-Math.abs(y-1))[0]
     if (!rate) return
-    this.next = now + 8000
-    this.reset()
-    return {rate, duration:Math.min(280, Math.round(0.68*Math.abs(a[2]/(1-rate))))}
+    this.next = now + 6000
+    this.samples = []
+    const penalty = this.penalties.get(rate) ?? 0
+    const duration = Math.max(40, Math.min(280, Math.round(0.68*Math.abs(a[2]/(1-rate))+penalty)))
+    this.trial = {at:now,error:a[2],rate,duration,after:[]}
+    return {rate, duration}
   }
 }

@@ -66,7 +66,7 @@ function ActivePlayer(props: PanelProps & {
   const rateRequest = useRef<{rate:number; duration:number; confirmed:boolean} | null>(null);
   const pulseCount = useRef(0);
   const stopPulse = useCallback(() => {
-    pulse.reset();
+    if (!rateRequest.current?.confirmed) pulse.reset();
     window.clearTimeout(rateTimer.current);
     if (!rateRequest.current) return;
     rateRequest.current = null;
@@ -410,6 +410,7 @@ function ActivePlayer(props: PanelProps & {
 
   useEffect(() => {
     stopPulse();
+    pulse.restart();
     stableSince.current = null;
     automatic.current.reset();
     if (!props.connected || manual.current?.roomVersion !== props.room.version) finishManual();

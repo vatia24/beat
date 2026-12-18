@@ -11,7 +11,7 @@ import "@fontsource-variable/noto-sans-georgian";
 import "@fontsource/barlow-condensed/latin-700.css";
 import "./style.css";
 import Library, { Credit, Queue, PlaylistSelect, usePlaylists, type Playlists } from './Library'
-import { roomAudio, closeRoomAudio } from './roomAudio'
+import { roomAudio, closeRoomAudio, enableOutputEstimate } from './roomAudio'
 import { openRecord } from './openverse'
 import { musicUrl } from './endpoints'
 import type { Song, QueueItem } from './protocol'
@@ -479,6 +479,7 @@ function Room({ id }: { id: string }) {
   async function playMusic(song: Song | QueueItem) {
     if (!room || resolving || !connected || commandPending) return
     if (song.id.startsWith('yt:')) {
+      enableOutputEstimate()
       setMusicError('')
       sendCommand('youtubePlay', song.id.slice(3), { title:song.title,
         queueKey:'key' in song ? song.key : undefined, version:room.version })
@@ -522,6 +523,7 @@ function Room({ id }: { id: string }) {
     if (room.playing) {
       sendCommand("pause");
     } else if (sendCommand("play", undefined, { startPolicy })) {
+      if (room.videoId) enableOutputEstimate();
       // On a narrow screen the transport can be a full viewport below the iframe.
       if (room.videoId) document.querySelector(".player-stage")?.scrollIntoView({ block: "center", behavior: "instant" });
       playClick.current = { version: room.version + 1, at: performance.now() };

@@ -47,6 +47,27 @@ export class YouTubeTiming {
   }
 }
 
+// A proxy for the default output only. Do not add baseLatency or Web Audio
+// render-queue depth: the iframe does not run through our AudioContext.
+export class OutputEstimate {
+  private readings: number[] = []
+  private stable: number | null = null
+
+  read(ms: number | null) {
+    if (ms == null || !Number.isFinite(ms) || ms < 1 || ms > 100) {
+      this.readings = []
+      return this.stable = null
+    }
+    this.readings.push(ms)
+    this.readings = this.readings.slice(-5)
+    if (this.readings.length < 5) return null
+    const a = [...this.readings].sort((a,b) => a-b)
+    if (a[4]-a[0] > 5) return this.stable = null
+    if (this.stable == null || Math.abs(a[2]-this.stable) >= 3) this.stable = Math.round(a[2])
+    return this.stable
+  }
+}
+
 export class RatePulse {
   private samples:number[] = []
   private next = 0
@@ -90,26 +111,29 @@ export class RatePulse {
     }
   }
 
-  plan(now:number, errorMs:number, rates:number[]){
+  plan(now:number, errorMs:number, rates:number[], fine = false){
     if (!Number.isFinite(errorMs)) { this.reset(); return }
     this.evaluate(now,errorMs)
-    if (now < this.next || Math.abs(errorMs)<24 || Math.abs(errorMs)>=120) {
+    if (now < this.next || Math.abs(errorMs)<(fine ? 14 : 24) || Math.abs(errorMs)>=120) {
       this.samples = []
       return
     }
     this.samples.push(errorMs)
-    if (this.samples.length < 5) return
-    const a = this.samples.slice(-5).sort((x,y)=>x-y)
-    this.samples = this.samples.slice(-4)
-    if (a[4]-a[0] > 22) return
-    const rate = rates.filter(r => r >= 0.75 && r <= 1.25 && (1-r)*a[2]>0)
+    this.samples = this.samples.slice(-9)
+    const small = Math.abs(errorMs) < 24
+    const n = small ? 9 : 5
+    if (this.samples.length < n) return
+    const a = this.samples.slice(-n).sort((x,y)=>x-y)
+    if (a[n-1]-a[0] > (small ? 9 : 22)) return
+    const midpoint = a[Math.floor(n/2)]
+    const rate = rates.filter(r => r >= 0.75 && r <= 1.25 && (1-r)*midpoint>0)
       .sort((x,y)=>Math.abs(x-1)-Math.abs(y-1))[0]
     if (!rate) return
     this.next = now + 6000
     this.samples = []
     const penalty = this.penalties.get(rate) ?? 0
-    const duration = Math.max(40, Math.min(280, Math.round(0.68*Math.abs(a[2]/(1-rate))+penalty)))
-    this.trial = {at:now,error:a[2],rate,duration,after:[]}
+    const duration = Math.max(40, Math.min(280, Math.round(0.68*Math.abs(midpoint/(1-rate))+penalty)))
+    this.trial = {at:now,error:midpoint,rate,duration,after:[]}
     return {rate, duration}
   }
 }

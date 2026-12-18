@@ -7,7 +7,7 @@ const source = await readFile(new URL('../src/youtube-timing.ts', import.meta.ur
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
 })
-const { RatePulse, YouTubeTiming } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
+const { RatePulse, YouTubeTiming, OutputEstimate } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
 
 test('start, resume and seek learn independent settled delays', () => {
   const t = new YouTubeTiming()
@@ -48,4 +48,23 @@ test('ineffective acceleration is lengthened once then backs off',()=>{
   assert.equal(run(16000),undefined)
   pulse.restart()
   assert.equal(run(17000).duration,82)
+})
+
+test('output estimate waits for a stable device and forgets stale or implausible delays',()=>{
+  const e = new OutputEstimate()
+  for(const n of [15,16,14,15]) assert.equal(e.read(n),null)
+  assert.equal(e.read(15),15)
+  assert.equal(e.read(16),15)
+  assert.equal(e.read(42),null)
+  for(const n of [42,43,41]) assert.equal(e.read(n),null)
+  assert.equal(e.read(42),42)
+  for(const bad of [null,0,NaN,-1,Infinity,101,18]) assert.equal(e.read(bad),null)
+})
+
+test('fine adjustment needs nine consistent readings and ignores near-zero jitter',()=>{
+  const p=new RatePulse()
+  const sample=(i,x)=>p.plan(i*350,x,[0.75,1,1.25],true)
+  for(let i=0;i<12;i++) assert.equal(sample(i,11),undefined)
+  for(let i=12;i<20;i++) assert.equal(sample(i,-17),undefined)
+  assert.equal(sample(20,-17).rate,1.25)
 })

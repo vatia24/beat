@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RoomSnapshot } from "./protocol";
 import { loadYouTubeApi, type YouTubePlayer } from "./youtube-api";
-import { RatePulse, YouTubeTiming } from "./youtube-timing";
+import { enableOutputEstimate, outputDelayMs } from "./roomAudio";
+import { RatePulse, YouTubeTiming, OutputEstimate } from "./youtube-timing";
 import { YouTubeResync } from "./youtube-resync";
 import { YouTubeAutoSync } from "./youtube-auto-sync";
 
@@ -71,6 +72,10 @@ function ActivePlayer(props: PanelProps & {
   const held = useRef(false);
   const awaitingNativePlay = useRef(false);
   const pending = useRef<number | undefined>(undefined);
+  const [useOutput, setUseOutput] = useState(true);
+  const estimate = useRef(new OutputEstimate());
+  const outputEnabled = useRef(true);
+  const [outputMs, setOutputMs] = useState<number | null>(null);
   const [trimMs, setTrimMs] = useState(readTrim);
   const trim = useRef(trimMs);
   const quietUntil = useRef(0);
@@ -356,6 +361,8 @@ function ActivePlayer(props: PanelProps & {
         lastPlaying = " · ბოლო დაკვრა " + p.getCurrentTime().toFixed(1) + " s · ჩატვირთული " +
           Math.round(p.getVideoLoadedFraction() * 100) + "%";
       }
+      const delay = estimate.current.read(!document.hidden && outputEnabled.current ? outputDelayMs() : null);
+      setOutputMs(delay);
       if (rateRequest.current) return;
       if (!p || !ready.current || !connected || !room.playing ||
           applied.current !== room.version || held.current || awaitingNativePlay.current ||
@@ -369,7 +376,7 @@ function ActivePlayer(props: PanelProps & {
       const position = p.getCurrentTime();
       if (local - lastSent.current >= 600) {
         lastSent.current = local;
-        latest.current.reportYoutube(room.version, latest.current.videoId, now, position, corrections.current, trim.current, !!manual.current);
+        latest.current.reportYoutube(room.version, latest.current.videoId, now, position, corrections.current, trim.current, !!manual.current, delay);
       }
       const g = latest.current.group;
       if (manual.current || local < quietUntil.current || !autoSyncEnabled.current || !g?.follow ||
@@ -389,7 +396,7 @@ function ActivePlayer(props: PanelProps & {
       }
       const desired = target + g.reference + trim.current / 1000;
       const plan = position < p.getDuration() - 3
-        ? pulse.plan(local, (position - desired) * 1000, p.getAvailablePlaybackRates()) : null;
+        ? pulse.plan(local, (position - desired) * 1000, p.getAvailablePlaybackRates(), true) : null;
       if (plan) {
         timing.cancel();
         automatic.current.reset();
@@ -412,6 +419,7 @@ function ActivePlayer(props: PanelProps & {
     const visible = new IntersectionObserver(() => reconcile(), { threshold: [0, 0.5, 0.51, 1] });
     visible.observe(node);
     function onVisibility() {
+      estimate.current.read(null);
       if (!document.hidden) { reconcile(); return; }
       stopPulse();
       timing.cancel();
@@ -472,6 +480,7 @@ function ActivePlayer(props: PanelProps & {
   }, [sequence, props.room.version, props.connected, props.optedIn, props.role, reconcile, cancel, finishManual]);
 
   function enable() {
+    enableOutputEstimate();
     stage.current?.scrollIntoView({ block: "center", behavior: "instant" });
     props.optIn();
     player.current?.unMute();
@@ -479,6 +488,7 @@ function ActivePlayer(props: PanelProps & {
   }
 
   function resync() {
+    if (outputEnabled.current) enableOutputEstimate();
     const { room, serverNow } = latest.current;
     const p = player.current;
     const now = serverNow();
@@ -538,6 +548,27 @@ function ActivePlayer(props: PanelProps & {
     <p className={fault ? "error" : "status-note"} role="status">{fault || notice}</p>
     {fresh && g.peerAt != null && now - g.peerAt <= 1600 && g.deltaMs != null && lastState.current === "PLAYING" &&
       <p className="status-note peer-error">სხვა პლეერებთან შეფასებული აცდენა {g.deltaMs > 0 ? "+" : ""}{g.deltaMs} ms · ხმის მორგების გათვალისწინებით</p>}
+    <details className="sync-details output-proxy">
+      <summary>გამოსვლის კომპენსაცია · {!useOutput ? "გამორთულია" : outputMs == null ? "მონაცემები არ არის" : outputMs + " ms"}</summary>
+      <label><input type="checkbox" checked={useOutput} disabled={checking} onChange={e => {
+        const enabled = e.target.checked;
+        outputEnabled.current = enabled;
+        setUseOutput(enabled);
+        estimate.current.read(null);
+        setOutputMs(null);
+        if (enabled) enableOutputEstimate();
+        stopPulse();
+        pulse.restart();
+        automatic.current.reset();
+        quietUntil.current = performance.now() + 2200;
+      }} /> გამოსვლის დაყოვნების კომპენსაცია · საცდელი</label>
+      {useOutput && <p>{outputMs == null ? "სტაბილური შეფასება ჯერ არ გვაქვს. მოქმედებს პლეერის სინქრონიზაცია."
+        : "Web Audio-ს შეფასება ამ მოწყობილობაზე " + outputMs + " ms" +
+          (fresh && g.outputShiftMs != null && g.peerAt != null && now - g.peerAt <= 1600
+            ? " · სხვებთან სხვაობა " + (g.outputShiftMs > 0 ? "+" : "") + g.outputShiftMs + " ms"
+            : " · სხვა შეფასებას ველოდებით.")}</p>}
+      <p>Web Audio-ს და YouTube-ის დაყოვნება შეიძლება განსხვავდებოდეს. თუ ექო გაძლიერდა, გამორთე და შეადარე.</p>
+    </details>
     <details className="sync-details">
       <summary>ხმის მორგება ამ მოწყობილობაზე · {trimMs > 0 ? "+" : ""}{trimMs} ms</summary>
       <p>თუ ხმა აქ აგვიანებს, დააჭირე +. თუ ასწრებს, დააჭირე −. პარამეტრი ამ ბრაუზერში ინახება.</p>
@@ -550,6 +581,8 @@ function ActivePlayer(props: PanelProps & {
       <p>ერთეულია ms. ნული აუქმებს მორგებას. მონაცემები პლეერის პოზიციას ასახავს, დინამიკის ხმა არ იზომება.</p>
     </details>
     <details className="sync-details"><summary>სინქრონიზაციის დეტალები</summary>
+    {fresh && g.rawDeltaMs != null && g.peerAt != null && now - g.peerAt <= 1600 &&
+      <p>პლეერების პოზიციების სხვაობა მორგებამდე {g.rawDeltaMs} ms</p>}
     <p className="status-note">სტარტის წინსწრება {timing.lead("start")} ms · გადახვევის კომპენსაცია {timing.lead("seek")} ms · სიჩქარის კორექციები {pulseCount.current}</p>
     {fresh && autoSync && <p className="status-note" role="status">{g.count < 2
       ? "ველოდებით მეორე პლეერის მონაცემებს."

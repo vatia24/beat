@@ -19,6 +19,8 @@ export interface YoutubeGroup {
   peerReference: number | null
   peerAt: number | null
   deltaMs: number | null
+  outputShiftMs: number | null
+  rawDeltaMs: number | null
 }
 
 type ServerMessage =
@@ -58,10 +60,10 @@ function explainError(code: string) {
 
 export function useRoom(roomId: string, hostToken: string | null) {
   const [group, setGroup] = useState<YoutubeGroup | null>(null)
-  const reportYoutube = useCallback((version: number, videoId: string, at: number, position: number, corrections: number, trimMs: number, correcting: boolean) => {
+  const reportYoutube = useCallback((version: number, videoId: string, at: number, position: number, corrections: number, trimMs: number, correcting: boolean, outputMs: number | null) => {
     const ws = socket.current
     if (ws?.readyState === WebSocket.OPEN && !ws.bufferedAmount)
-      ws.send(JSON.stringify({ type: 'youtubeSample', version, videoId, at, position, corrections, trimMs, correcting }))
+      ws.send(JSON.stringify({ type: 'youtubeSample', version, videoId, at, position, corrections, trimMs, correcting, outputMs }))
   }, [])
   const [room, setRoom] = useState<RoomSnapshot | null>(null)
   const [role, setRole] = useState<Role>('guest')

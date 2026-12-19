@@ -7,6 +7,8 @@ import '@fontsource-variable/space-grotesk'
 import {
   ArrowUpRight,
   ListMusic,
+  LockKeyhole,
+  LockKeyholeOpen,
   Link2,
   FileAudio,
   SquarePlay,
@@ -89,6 +91,11 @@ function Home({ enter }: { enter: (id: string) => void }) {
     setError('')
     try {
       const response = await fetch(roomApiUrl(), { method: 'POST' })
+      if (response.status === 429 || response.status === 503) {
+        setError(tr(response.status === 429 ? 'ზედიზედ ბევრი ოთახი შეიქმნა. რამდენიმე წამში ისევ სცადე.' : 'სერვერი დატვირთულია. მოგვიანებით სცადე.'))
+        setBusy(false)
+        return
+      }
       if (!response.ok) throw new Error()
       const { roomId, hostToken } = await response.json()
       if (typeof hostToken !== 'string' || !/^[a-f0-9]{12}$/.test(roomId)) throw new Error()
@@ -156,7 +163,8 @@ function Home({ enter }: { enter: (id: string) => void }) {
   )
 }
 
-function Share({ id }: { id: string }) {
+function Share({ id, session }: { id: string; session: ReturnType<typeof useRoom> }) {
+  const { access, connected, lockRoom } = session
   const link = new URL('/r/' + id, location.origin).href
   const [qr, setQr] = useState('')
   const [status, setStatus] = useState('')
@@ -191,7 +199,10 @@ function Share({ id }: { id: string }) {
   }
   return (
     <section className="panel share-panel" id="invite" tabIndex={-1}>
-      <h2 className="panel-title">{tr('მოიწვიე მეგობრები')}</h2>
+      <h2 className="panel-title">{access?.locked ? tr('ოთახი ჩაკეტილია') : tr('მოიწვიე მეგობრები')}</h2>
+      {access?.locked ? <p className="status-note" role="status">
+        {tr('ახალი სტუმრები ვერ შემოვლენ. კავშირის გაწყვეტისას ღია გვერდიდან დაბრუნება 2 წუთის განმავლობაში შეიძლება, თუ ადგილი დარჩა.')}
+      </p> : <>
       <div className="share-content">
         {qr && <img className="qr" src={qr} alt={tr('ოთახში შესასვლელი QR კოდი')} width="140" height="140" />}
         <p>{tr('დაასკანერე QR ან გახსენი ოთახის ბმული მეორე ტელეფონზე.')}</p>
@@ -221,6 +232,19 @@ function Share({ id }: { id: string }) {
           {noticeText(status)}
         </p>
       )}
+      </>}
+      {access?.permissions.lock && <button className="btn btn-secondary share-native" disabled={!connected}
+        onClick={() => lockRoom(!access.locked)}>
+        {access.locked ? <LockKeyholeOpen size={17}/> : <LockKeyhole size={17}/>}
+        {access.locked ? tr('ოთახის გახსნა') : tr('ახალი სტუმრების შეზღუდვა')}
+      </button>}
+      {access && <details className="sync-details access-details">
+        <summary>{tr('უფლებები და პაკეტი')} · {access.plan}</summary>
+        <p>{tr('მასპინძელი ირჩევს მუსიკას, მართავს დაკვრას, რიგს და სტუმრების დაშვებას.')}</p>
+        <p>{tr('სტუმარი ამ ტელეფონზე რთავს ხმას და ირგებს სინქრონიზაციას. შესვლა უფასოა.')}</p>
+        <p>{tr('ოთახის ტევადობა მასპინძლის ჩათვლით')} · {access.capacity}</p>
+        <p>{tr('ტრეკები რიგში')} · {session.queue.length}/{access.queueLimit}</p>
+      </details>}
     </section>
   )
 }
@@ -598,10 +622,10 @@ function Room({ id }: { id: string }) {
             {room && (
               <button
                 className="quick-share"
-                aria-label={tr('მოიწვიე მეგობრები')}
+                aria-label={session.access?.locked ? tr('ოთახი ჩაკეტილია') : tr('მოიწვიე მეგობრები')}
                 onClick={() => document.getElementById('invite')?.focus()}
               >
-                <QrCode size={20} />
+                {session.access?.locked ? <LockKeyhole size={20} /> : <QrCode size={20} />}
               </button>
             )}
           </div>
@@ -812,7 +836,10 @@ function Room({ id }: { id: string }) {
                 <p>
                   {session.error ? tr('ოთახის გახსნა ვერ მოხერხდა.') : tr('ოთახის მონაცემები იტვირთება…')}
                 </p>
-                {session.error && <a href="/">{tr('მთავარზე დაბრუნება')}</a>}
+                {session.error && <div className="music-row">
+                  <button className="btn btn-secondary" onClick={() => location.reload()}>{tr('ხელახლა ცდა')}</button>
+                  <a href="/">{tr('მთავარზე დაბრუნება')}</a>
+                </div>}
               </div>
             )}
             {isHost && room?.file && (
@@ -879,7 +906,7 @@ function Room({ id }: { id: string }) {
           </div>
           <aside className="room-side">
             <Queue session={session} play={playMusic} busy={!connected || commandPending || uploading} />
-            {room && <Share id={id} />}
+            {room && <Share id={id} session={session} />}
             <details className="panel diagnostics">
               <summary className="panel-title">{tr('დიაგნოსტიკა')}</summary>
               <dl>

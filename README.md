@@ -37,3 +37,11 @@ For a separate frontend, build it with VITE_ROOM_SERVER_ORIGIN set to the API or
 ## Release checks
 
 See [the launch checklist](RELEASE.md). After building, run `npm run smoke` with Google Chrome installed. The two-client test uses local WebSockets and a stubbed external iframe. For real playback, select a video, minimize from the player heading, search while playing and expand. The inline player stays visible while scrolling on tall screens. Each browser remembers its own size preference.
+
+## Access and service health
+
+See [roles and proposed packages](ACCESS.md). Only Free is active. Host access uses the existing session token. The room lock gates new WebSocket listeners only. It does not revoke existing media URLs. Guest reconnect tickets rotate, are held in page memory and survive a network interruption for up to two minutes after disconnect, subject to capacity and the last 48 departures. Deployments still reset rooms.
+
+Beta limits per process are 512 sockets, 24 members per room including a reserved host place, 60 queue entries, two concurrent direct streams, and 32 MiB per upload. A network address gets a burst of 12 room creations (one token per 5 seconds) and 96 upgrades (one per 250 ms). Every socket allows a burst of 100 messages, refilling at 40 per second. Slow readers over 1 MiB pending are disconnected. Shared networks can share a budget. On Render the last valid address position in X-Forwarded-For is used when RENDER=true. Verify the proxy chain in staging before relying on address granularity. Other deployments use the socket peer.
+
+Filter service logs for service_health every minute. created, refused, resumed, serverErrors (HTTP 5xx), streamBusy are cumulative since process start. Other fields are current counts or bytes. Compare counter deltas between samples. reservedBytes covers uploads and stored files, not FFmpeg or all stream buffers. No public metrics endpoint is exposed. This is observability only, external alerts remain to be configured.

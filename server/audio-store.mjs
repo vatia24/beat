@@ -135,5 +135,5 @@ export function createAudioStore(budgetBytes = defaultAudioBudget) {
       inflight--;
     }
   }
-  return { receive };
+  return { receive, usage: () => ({ reservedBytes: used, uploads: inflight }) };
 }

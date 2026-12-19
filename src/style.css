@@ -816,6 +816,11 @@ ol {
 .share-panel {
   scroll-margin: 14px;
 }
+.access-details {
+  margin-top: 16px;
+  font-size: .9rem;
+}
+.access-details p { color: var(--muted); }
 @media (max-width: 490px) {
   .presence {
     padding: 6px 8px;

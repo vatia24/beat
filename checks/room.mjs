@@ -14,6 +14,15 @@ try {
   async function client(width, url) {
     const page = await browser.newPage({viewport: {width, height: 800}})
     page.setDefaultTimeout(6000)
+    await page.addInitScript(() => {
+      const NativeSocket = window.WebSocket
+      window.WebSocket = class extends NativeSocket {
+        constructor(...args) {
+          super(...args)
+          window.roomSocket = this
+        }
+      }
+    })
     await page.route('**/*', route => route.request().url().startsWith(base + '/')
       ? route.continue() : route.fulfill({status: 200, body: ''}))
     await page.goto(url)
@@ -25,6 +34,22 @@ try {
   await host.locator('.create-button').click()
   await host.waitForURL('**/r/*')
   const guest = await client(320, host.url())
+  await host.getByText('2 joined').waitFor()
+  await click('Lock room to new guests')
+  await guest.getByRole('heading', {name:'ოთახი ჩაკეტილია'}).waitFor()
+  assert.equal(await guest.locator('#invite button').count(), 0)
+  const restored = guest.waitForEvent('websocket')
+  await guest.evaluate(() => window.roomSocket.close(4000, 'test disconnect'))
+  const socket = await restored
+  await socket.waitForEvent('framereceived', frame => JSON.parse(frame.payload).type === 'welcome')
+  await host.getByText('2 joined').waitFor()
+  await guest.getByRole('heading', {name:'ოთახი ჩაკეტილია'}).waitFor()
+  const visitor = await client(360, host.url())
+  await visitor.getByRole('alert').getByText(/სთხოვე მასპინძელს გახსნა/).waitFor()
+  await click('Unlock room')
+  await visitor.getByRole('button',{name:'ხელახლა ცდა'}).click()
+  await host.getByText('3 joined').waitFor()
+  await visitor.close()
   await host.getByText('2 joined').waitFor()
   await host.fill('#yt-link','https://youtu.be/Qr0-7Ds79zo')
   await host.press('#yt-link','Enter')
@@ -54,7 +79,7 @@ try {
   assert.ok(await frame.evaluate(node => node === document.querySelector('iframe')))
   await guest.reload()
   await guest.locator('.compact-video iframe').waitFor()
-  console.log('PASS · join, language, inline player, compact search, expand, independent preferences')
+  console.log('PASS · join, lock, reconnect, retry, language, inline player, compact search, expand, independent preferences')
 } finally {
   await browser?.close()
   app.close()

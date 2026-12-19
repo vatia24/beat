@@ -35,7 +35,7 @@ async function fixture(t, options = {}) {
     };
     return { ws, next, send: msg => ws.send(JSON.stringify(msg)) };
   }
-  return { base, createRoom, connect };
+  return { base, createRoom, connect, metrics: app.metrics };
 }
 
 test('room clock, authorization, idempotency, pause and independent late join', async t => {
@@ -195,3 +195,154 @@ test('YouTube queue stays independent until host starts the exact head once for 
   h.send(command('end','end',4))
   assert.equal((await both('state')).room.playing,false)
 })
+
+test('new joins respect locks, role and plan come only from the server, reconnect rotates a private ticket', async t => {
+  let clock = 50;
+  const { createRoom, connect, metrics } = await fixture(t, { now: () => clock });
+  const { roomId, hostToken } = await createRoom();
+  const join = { type: 'join', roomId };
+  const host = await connect();
+  host.send({ ...join, hostToken });
+  const owner = await host.next('welcome');
+  assert.ok(owner.access.permissions.lock);
+  const guest = await connect();
+  guest.send({ ...join, role: 'host', plan: 'Pro', permissions: { lock: true } });
+  const g = await guest.next('welcome');
+  assert.equal(g.access.plan, 'Free');
+  assert.equal(g.access.capacity, 24);
+  assert.ok(Object.values(g.access.permissions).every(p => !p));
+  assert.ok(!JSON.stringify(await host.next('presence')).includes(g.resumeKey));
+  guest.send({ type: 'lock', locked: true });
+  assert.equal((await guest.next('error')).code, 'forbidden');
+  guest.send({ ...join, hostToken });
+  assert.equal((await guest.next('error')).code, 'already_joined');
+  host.send({type: 'lock', locked:true});
+  assert.equal((await guest.next('access')).locked, true);
+  await host.next('access');
+  const denied = async resumeKey => {
+    const visitor = await connect();
+    visitor.send({ ...join, resumeKey });
+    assert.equal((await visitor.next('error')).code, 'room_locked');
+  };
+  await denied('unknown');
+  const replacement = await connect();
+  replacement.send({ ...join, resumeKey: g.resumeKey });
+  const second = await replacement.next('welcome');
+  assert.equal(second.role,'guest');
+  assert.equal(second.participants,2);
+  assert.deepEqual(second.room,owner.room);
+  assert.notEqual(second.resumeKey,g.resumeKey);
+  await host.next('presence');
+  await denied(g.resumeKey);
+  replacement.ws.close();
+  assert.equal((await host.next('presence')).participants,1);
+  await host.next('participantGone');
+  clock += 119999;
+  const back = await connect();
+  back.send({ ...join, resumeKey: second.resumeKey });
+  const third = await back.next('welcome');
+  assert.equal(third.access.locked,true);
+  await host.next('presence');
+  back.ws.close();
+  await host.next('presence');
+  await host.next('participantGone');
+  clock += 120001;
+  await denied(third.resumeKey);
+  assert.equal(metrics().resumed,2);
+  assert.equal(metrics().participants,1);
+  for (const secret of [roomId,hostToken,third.resumeKey]) assert.ok(!JSON.stringify(metrics()).includes(secret));
+});
+
+test('capacity reserves host access, previous guest can return even at capacity', async t => {
+  const { createRoom, connect } = await fixture(t,{capacity:2});
+  const { roomId, hostToken } = await createRoom();
+  const join = {type:'join',roomId};
+  const first = await connect();
+  first.send(join);
+  const {resumeKey} = await first.next('welcome');
+  const extra = await connect();
+  extra.send(join);
+  assert.equal((await extra.next('error')).code,'room_full');
+  const host = await connect();
+  host.send({...join,hostToken});
+  assert.equal((await host.next('welcome')).participants,2);
+  const next = await connect();
+  next.send({...join,resumeKey});
+  assert.equal((await next.next('welcome')).participants,2);
+});
+
+test('room creation limits refill and do not block existing rooms', async t => {
+  let clock = 100;
+  const { base, createRoom, connect, metrics } = await fixture(t,{now:()=>clock});
+  const room = await createRoom();
+  for (let i=1;i<12;i++) await createRoom();
+  const denied = await fetch(base+'/api/rooms',{method:'POST'});
+  assert.equal(denied.status,429);
+  assert.equal(denied.headers.get('retry-after'),'5');
+  assert.equal((await denied.json()).retryMs,5000);
+  const host = await connect();
+  host.send({type:'join',...room});
+  assert.equal((await host.next('welcome')).role,'host');
+  clock+=5000;
+  await createRoom();
+  assert.equal(metrics().created,13);
+  assert.equal(metrics().refused,1);
+});
+
+test('socket saturation refuses new upgrades and leaves established clients working', async t => {
+  const { base, connect, metrics } = await fixture(t,{maxConnections:1});
+  const existing = await connect();
+  const rejected = new WebSocket(base.replace('http:','ws:')+'/ws',{origin:base});
+  const [err] = await once(rejected,'error');
+  assert.match(err.message,/429/);
+  existing.send({type:'ping',t1:0,id:1});
+  await existing.next('pong');
+  assert.equal(metrics().refused,1);
+});
+
+test('per-socket burst limit closes only the noisy client', async t => {
+  const { connect } = await fixture(t,{now:()=>0});
+  const client = await connect();
+  const healthy = await connect();
+  const closed = once(client.ws,'close');
+  for(let i=0;i<101;i++) client.send({type:'ping',id:i,t1:i});
+  assert.equal((await closed)[0],1008);
+  healthy.send({type:'ping',t1:1,id:1});
+  await healthy.next('pong');
+});
+
+test('two full rooms exchange group samples independently with no cross-room commands', async t => {
+  let clock = 100;
+  const { createRoom, connect, metrics } = await fixture(t, { now: () => clock });
+  async function fill(videoId) {
+    const { roomId, hostToken } = await createRoom();
+    const clients = await Promise.all(Array.from({length:24}, () => connect()));
+    for (let i = 0; i < clients.length; i++) {
+      clients[i].send({ type:'join', roomId, hostToken: i ? undefined : hostToken });
+      const welcome = await clients[i].next('welcome');
+      assert.equal(welcome.participants, i+1);
+    }
+    const extra = await connect();
+    extra.send({ type: 'join', roomId });
+    assert.equal((await extra.next('error')).code,'room_full');
+    clients[0].send({type:'command', action:'youtubePlay', videoId, version:0, requestId:'start'});
+    await Promise.all(clients.map(async (client, i) => {
+      for(let n = i+1; n < clients.length; n++) await client.next('presence');
+      assert.equal((await client.next('state')).room.videoId, videoId);
+    }));
+    return { clients, videoId };
+  }
+  const rooms = await Promise.all([fill('bqcPx0KRsRM'),fill('Qr0-7Ds79zo')]);
+  clock += 3300;
+  for (let round = 0; round < 10; round++) {
+    const response = await Promise.all(rooms.flatMap(({clients,videoId}) => clients.map(client => {
+      client.send({type:'youtubeSample',version:1, videoId, at:clock, position:(clock-3300)/1000});
+      return client.next('youtubeGroup');
+    })));
+    if (round > 0) assert.ok(response.every(r => r.count === 24));
+    clock += 100;
+  }
+  assert.equal(metrics().participants,48);
+  assert.equal(metrics().activeRooms,2);
+  assert.equal(metrics().refused,2);
+});

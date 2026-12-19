@@ -9,6 +9,7 @@ import { AudioRequestError, createAudioStore } from './audio-store.mjs';
 import { youtubeGroup } from './youtube-group.mjs'
 import { startStream, httpsPcm } from './stream.mjs';
 import { audioUrl } from './https-audio.mjs';
+import { beta, clientKey, limiter, permissions } from './access.mjs';
 
 const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
 const roomRoute = /^\/r\/[a-f0-9]{12}\/?$/;
@@ -94,6 +95,7 @@ async function sendFile(request, response, pathname, dist) {
 }
 
 function send(socket, message) {
+  if (socket.bufferedAmount > 1024 * 1024) return socket.terminate();
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
 
@@ -118,7 +120,13 @@ export function createBeatroomServer({
   publicOrigin = process.env.PUBLIC_ORIGIN,
   audioBudgetBytes,
   directProvider = httpsPcm,
+  capacity = beta.capacity,
+  maxConnections = 512,
 } = {}) {
+  if (!Number.isInteger(capacity) || capacity < 2) throw new Error('Invalid room capacity');
+  const createLimit = limiter(12, 5000);
+  const upgradeLimit = limiter(96, 250);
+  const totals = { created: 0, refused: 0, resumed: 0, serverErrors: 0, streamBusy: 0 };
   const rooms = new Map();
   const searchRequests = new Map();
   const videoCache = new Map();
@@ -126,6 +134,17 @@ export function createBeatroomServer({
   const dist = path.resolve(distDirectory);
   const origin = publicOrigin ? new URL(publicOrigin).origin : null;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8192, perMessageDeflate: false });
+
+  function metrics() {
+    let activeRooms = 0, streams = 0, participants = 0;
+    for (const room of rooms.values()) {
+      if (room.members.size) activeRooms++;
+      participants += room.members.size;
+      if (room.state.file?.stream && !room.audio?.failed) streams++;
+    }
+    return { ...totals, activeRooms, retainedRooms: rooms.size, participants, streams,
+      sockets: wss.clients.size, ...audioStore.usage(), rssBytes: process.memoryUsage().rss };
+  }
 
   function releaseAudio(room) {
     clearTimeout(room.streamExpiry);
@@ -196,6 +215,7 @@ export function createBeatroomServer({
   function prune() {
     const cutoff = now() - emptyRoomTtlMs;
     for (const [id, room] of rooms) {
+      for (const [key, until] of room.returning) if (until <= now()) room.returning.delete(key);
       if (!room.members.size && room.emptySince <= cutoff) {
         releaseAudio(room);
         rooms.delete(id);
@@ -205,6 +225,7 @@ export function createBeatroomServer({
 
   const server = createServer(async (request, response) => {
     setHeaders(response);
+    response.on('finish', () => { if (response.statusCode >= 500) totals.serverErrors++; });
     try {
       const { pathname, searchParams } = new URL(request.url ?? '/', 'http://localhost');
       if (pathname === '/healthz' && (request.method === 'GET' || request.method === 'HEAD')) {
@@ -219,7 +240,7 @@ export function createBeatroomServer({
         const cacheKey = Number(musicOnly)+':'+query.toLowerCase();
         const cached = videoCache.get(cacheKey);
         if (cached?.until > now()) return respond(response, 200, cached.data);
-        const address = request.socket.remoteAddress ?? 'unknown';
+        const address = clientKey(request);
         // Allow quick refinements while retaining the sustained quota of one search per 5s.
         const at = now();
         const prior = searchRequests.get(address) ?? { tokens: 4, at };
@@ -249,6 +270,12 @@ export function createBeatroomServer({
       }
       if (pathname === '/api/rooms' && (request.method === 'POST' || request.method === 'OPTIONS')) {
         if (!allowApi(request, response, origin, ['POST'], 'Content-Type')) return;
+        const retryMs = createLimit(clientKey(request), now());
+        if (retryMs) {
+          totals.refused++;
+          response.setHeader('Retry-After', Math.ceil(retryMs / 1000));
+          return respond(response, 429, { error: 'room_rate_limited', retryMs });
+        }
         if (rooms.size >= 4096) prune();
         if (rooms.size >= 4096) return respond(response, 503, { error: 'server_busy' });
         let id;
@@ -256,7 +283,8 @@ export function createBeatroomServer({
         const hostToken = randomBytes(32).toString('base64url');
         const created = now();
         const state = { id, version: 0, videoId: null, file: null, playing: false, anchorServerMs: created, anchorMediaSec: 0 };
-        rooms.set(id, { state, queue: [], hostToken, members: new Set(), readyMembers: new Set(), audio: null, seen: new Set(), emptySince: created, sockets: new Map() });
+        totals.created++;
+        rooms.set(id, { state, queue: [], hostToken, locked: false, returning: new Map(), members: new Set(), readyMembers: new Set(), audio: null, seen: new Set(), emptySince: created, sockets: new Map() });
         return respond(response, 201, { roomId: id, hostToken });
       }
       const segment = /^\/api\/rooms\/([a-f0-9]{12})\/audio\/([a-f0-9]{32})\/(manifest|\d{1,8})$/.exec(pathname);
@@ -277,7 +305,8 @@ export function createBeatroomServer({
           return room.audio.serve(request, response);
         }
         const bearer = /^Bearer ([A-Za-z0-9_-]+)$/i.exec(request.headers.authorization ?? '');
-        if (!hostMatches(room.hostToken, bearer?.[1])) return respond(response, 403, { error: 'forbidden' });
+        const uploader = hostMatches(room.hostToken, bearer?.[1]) ? 'host' : 'guest';
+        if (!permissions(uploader).upload) return respond(response, 403, { error: 'forbidden' });
         const rawVersion = searchParams.get('version');
         if (!rawVersion || !/^(0|[1-9]\d*)$/.test(rawVersion) || !Number.isSafeInteger(Number(rawVersion))) {
           return respond(response, 400, { error: 'invalid_version' });
@@ -320,12 +349,18 @@ export function createBeatroomServer({
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
     }
+    if (wss.clients.size >= maxConnections || upgradeLimit(clientKey(request), now())) {
+      totals.refused++;
+      socket.end('HTTP/1.1 429 Too Many Requests\r\nRetry-After: 5\r\nConnection: close\r\n\r\n');
+      return;
+    }
     wss.handleUpgrade(request, socket, head, ws => wss.emit('connection', ws));
   });
 
   wss.on('connection', socket => {
     let room;
     let role;
+    const messageLimit = limiter(100, 25, 1);
     socket.participantId = randomBytes(4).toString('hex');
     socket.sampleTokens = 5;
     socket.lastSampleAt = now();
@@ -341,6 +376,11 @@ export function createBeatroomServer({
 
     socket.on('message', (bytes, binary) => {
       const received = now();
+      if (socket.readyState !== WebSocket.OPEN) return;
+      if (messageLimit(0, received)) {
+        totals.refused++;
+        return socket.close(1008, 'Message rate exceeded');
+      }
       socket.lastSeenAt = received;
       let msg;
       try {
@@ -359,15 +399,36 @@ export function createBeatroomServer({
         const requested = rooms.get(msg.roomId);
         if (!requested) return fail('room_not_found', 'ოთახი ვერ მოიძებნა ან მისი ვადა გავიდა.');
         if (room && room !== requested) return fail('already_joined', 'ეს კავშირი უკვე სხვა ოთახშია.');
-        const isNew = !room;
+        if (room) return fail('already_joined', 'Already joined');
+        role = hostMatches(requested.hostToken, msg.hostToken) ? 'host' : 'guest';
+        const previous = typeof msg.resumeKey === 'string' && [...requested.members].find(s =>
+          s.resumeKey === msg.resumeKey && requested.sockets.get(s)?.role === role);
+        const returning = previous || requested.returning.get(msg.resumeKey) > received;
+        const reserveHost = role === 'guest' && ![...requested.sockets.values()].some(m => m.role === 'host');
+        const full = !previous && requested.members.size >= capacity - Number(reserveHost);
+        if (full || (role === 'guest' && requested.locked && !returning)) {
+          totals.refused++;
+          fail(full ? 'room_full' : 'room_locked', 'Room unavailable');
+          return socket.close(1008, 'Room unavailable');
+        }
+        if (returning) totals.resumed++;
+        requested.returning.delete(msg.resumeKey);
+        if (previous) {
+          requested.members.delete(previous);
+          requested.sockets.delete(previous);
+          requested.readyMembers.delete(previous);
+          previous.terminate();
+        }
+        socket.resumeKey = randomBytes(24).toString('hex');
         room = requested;
-        role = hostMatches(room.hostToken, msg.hostToken) ? 'host' : 'guest';
         clearTimeout(joinTimeout);
         room.members.add(socket);
         clearTimeout(room.streamExpiry);
         room.sockets.set(socket, { participantId: socket.participantId, role });
         send(socket, {
           type: 'welcome', queue: room.queue,
+          access: { ...beta, capacity, locked: room.locked, permissions: permissions(role) },
+          resumeKey: socket.resumeKey,
           room: room.state,
           role,
           participants: room.members.size,
@@ -375,8 +436,15 @@ export function createBeatroomServer({
           roster: roster(room),
         });
         if (room.state.file) send(socket, readiness(room));
-        if (isNew) broadcast(room, { type: 'presence', participants: room.members.size, roster: roster(room) }, socket);
+        broadcast(room, { type: 'presence', participants: room.members.size, roster: roster(room) }, socket);
+        if (previous && room.state.file) broadcast(room, readiness(room), socket);
         return;
+      }
+      if (msg.type === 'lock') {
+        if (!room || !permissions(role).lock) return fail('forbidden', 'Host only', 'lock');
+        if (typeof msg.locked !== 'boolean') return fail('invalid_message', 'Invalid lock', 'lock');
+        room.locked = msg.locked;
+        return broadcast(room, { type: 'access', locked: room.locked });
       }
       if (msg.type === 'youtubeSample') {
         if (!room) return
@@ -414,11 +482,11 @@ export function createBeatroomServer({
         return;
       }
       if (msg.type === 'queue') {
-        if (!room || role !== 'host') return fail('forbidden','Host only','queue');
+        if (!room || !permissions(role).editQueue) return fail('forbidden','Host only','queue');
         const list = room.queue;
         const index = list.findIndex(t=>t.key === msg.key);
         if (msg.op === 'add' && Array.isArray(msg.tracks)) {
-          if (msg.tracks.length + list.length > 60 || !msg.tracks.every(t=>
+          if (msg.tracks.length + list.length > beta.queueLimit || !msg.tracks.every(t=>
             typeof t?.id === 'string' && /^yt:[a-zA-Z0-9_-]{11}$/.test(t.id)
             && typeof t.title === 'string' && typeof t.artist === 'string'))
             return fail('bad_queue','Invalid queue','queue');
@@ -433,7 +501,7 @@ export function createBeatroomServer({
       if (msg.type !== 'command') return fail('invalid_message', 'უცნობი შეტყობინებაა.');
       const { requestId, action, version, videoId } = msg;
       if (!room) return fail('not_joined', 'ჯერ ოთახში შედი.', requestId);
-      if (role !== 'host') return fail('forbidden', 'ოთახის დაკვრას მასპინძელი მართავს.', requestId);
+      if (!permissions(role).control) return fail('forbidden', 'ოთახის დაკვრას მასპინძელი მართავს.', requestId);
       if (typeof requestId !== 'string' || !requestId.length || requestId.length > 128) {
         return fail('invalid_command', 'ბრძანების იდენტიფიკატორი არასწორია.');
       }
@@ -454,7 +522,7 @@ export function createBeatroomServer({
           other !== room && other.state.file?.stream && !other.audio.failed);
         if (others.length >= 2) {
           const idle = others.find(other => !other.members.size);
-          if (!idle) return fail('stream_busy', 'Stream busy', requestId);
+          if (!idle) { totals.streamBusy++; return fail('stream_busy', 'Stream busy', requestId); }
           expireStream(idle);
         }
         room.lastStream = received;
@@ -513,7 +581,11 @@ export function createBeatroomServer({
 
     socket.on('close', () => {
       clearTimeout(joinTimeout);
-      if (!room) return;
+      if (!room?.members.has(socket)) return;
+      if (role === 'guest') {
+        if (room.returning.size >= capacity * 2) room.returning.delete(room.returning.keys().next().value);
+        room.returning.set(socket.resumeKey, now() + 120_000);
+      }
       const meta = room.sockets.get(socket);
       room.sockets.delete(socket);
       room.members.delete(socket);
@@ -552,11 +624,12 @@ export function createBeatroomServer({
     server.closeAllConnections();
     return done;
   }
-  return { server, close };
+  return { server, close, metrics };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  const { server, close } = createBeatroomServer();
+  const { server, close, metrics } = createBeatroomServer();
+  setInterval(() => console.log(JSON.stringify({ event: 'service_health', ...metrics() })), 60_000).unref();
   const port = Number(process.env.PORT || 3000);
   server.listen(port, process.env.HOST || '0.0.0.0', () => {
     console.log(`Beatroom listening on port ${server.address().port}`);

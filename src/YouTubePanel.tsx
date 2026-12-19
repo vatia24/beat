@@ -758,7 +758,7 @@ function ActivePlayer(props: PanelProps & {
     </div>
     <p className={fault ? "error" : "status-note"} role="status">{fault || notice}</p>
     {fresh && autoSync && automatic.current.holding && g.follow && !checking &&
-      <p className="status-note">ორი მცდელობის შემდეგ განმეორებითი გადახვევა შეჩერდა. თუ ექო გესმის, დააჭირე „ხელახლა სინქრონიზაციას“.</p>}
+      <p className="status-note">აცდენას ვაკვირდებით. თუ შენარჩუნდა, პლეერი ავტომატურად ისევ სცდის გასწორებას.</p>}
     {fresh && g.peerAt != null && now - g.peerAt <= 1600 && g.deltaMs != null && lastState.current === "PLAYING" &&
       <p className="status-note peer-error">სხვა პლეერებთან შეფასებული აცდენა {g.deltaMs > 0 ? "+" : ""}{g.deltaMs} ms · ხმის მორგების გათვალისწინებით</p>}
     <details className="sync-details output-proxy">
@@ -796,7 +796,7 @@ function ActivePlayer(props: PanelProps & {
       <p>პლეერების პოზიციების სხვაობა მორგებამდე {g.rawDeltaMs} ms</p>}
     {launch.current.version === props.room.version && <p>პირველი წამის ბოლო შეფასება {launch.current.firstSecond == null ? "—" : launch.current.firstSecond + " ms"} · მიზანი ±10 ms</p>}
     {launch.current.version === props.room.version && <p>სტარტის წინსწრება {Math.round(launch.current.lead)} ms · გამოსვლის შესწორება {launch.current.shift} ms · ზედიზედ 3 შეფასება ±15 ms-ში {launch.current.alignedMs == null ? "ჯერ არ დაფიქსირებულა" : (launch.current.alignedMs/1000).toFixed(2) + " წამში"}</p>}
-    <p>15–20 ms · {automatic.current.attemptedFor(sequence) ? "ზუსტი კორექცია უკვე ვცადეთ" : "მაქსიმუმ ერთი მოკლე პაუზა ამ ტრეკზე"}</p>
+    <p>სამიზნე ±5 ms · მცირე აცდენის კორექციები {automatic.current.refinements}</p>
     <p>პაუზით გასწორება {scheduledCount.current} · გაშვების წინსწრება {timing.lead("scheduled")} ms</p>
     <p className="status-note">შემდეგი სტარტის საბაზისო წინსწრება {timing.lead("start")} ms · გადახვევის კომპენსაცია {timing.lead("seek")} ms · სინქრონიზაცია 1× სიჩქარეზე</p>
     {fresh && autoSync && <p className="status-note" role="status">{g.count < 2

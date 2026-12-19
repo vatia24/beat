@@ -17,7 +17,7 @@ test('small errors and single spikes do not cause YouTube seeks', () => {
   }
 })
 
-test('correct persistent error promptly with one bounded follow-up', () => {
+test('persistent error retries with increasing spacing', () => {
   const controller = new YouTubeAutoSync()
   let seeks = []
   for (let at = 0; at < 25000; at += 500) {
@@ -25,9 +25,9 @@ test('correct persistent error promptly with one bounded follow-up', () => {
     const seek = controller.sample(at, target, target - 1, 180)
     if (seek !== null) seeks.push(seek)
   }
-  assert.equal(seeks.length, 2)
+  assert.equal(seeks.length, 4)
   assert.ok(seeks[0] <= 2)
-  assert.ok(seeks[1] - seeks[0] >= 8)
+  assert.ok(seeks[3]-seeks[2] > seeks[2]-seeks[1])
 })
 
 test('group mode ignores common lag but corrects persistent relative lag', () => {
@@ -38,7 +38,7 @@ test('group mode ignores common lag but corrects persistent relative lag', () =>
     const seek = sync.sample(t, target, target - (t < 12000 ? 0.04 : 0.4), 240, 0.25)
     if (seek !== null) seeks.push(t)
   }
-  assert.equal(seeks.length, 1)
+  assert.equal(seeks.length, 2)
   assert.ok(seeks[0] > 12000)
 })
 
@@ -68,7 +68,7 @@ test('launch seeks a large persistent error early only with fresh references',()
   assert.equal(s.sample(500,2,2.5,180,1,400,.08,true),null)
 })
 
-test('at 1x a -222 ms error then -40 ms residual gets one latency-adjusted retry',()=>{
+test('at 1x a -222 ms error then -40 ms residual uses damped feedback and recovers from a larger residual',()=>{
   const s = new YouTubeAutoSync()
   const commands=[]
   for(let t=0;t<=8500;t+=100){
@@ -77,7 +77,7 @@ test('at 1x a -222 ms error then -40 ms residual gets one latency-adjusted retry
     const seek=s.sample(t,target,target+error,200,4,t,.032,true,.09)
     if(seek!==null)commands.push([t,Math.round((seek-target)*1000)])
   }
-  assert.deepEqual(commands,[[300,90],[1500,130]])
+  assert.deepEqual(commands,[[300,90],[1900,116],[4400,90]])
 })
 test('stable small offset, stale reference and changing signs never produce a seek',()=>{
   const s=new YouTubeAutoSync()
@@ -94,7 +94,7 @@ test('a settled lead compensates in the opposite direction and stable playback r
     const seek=s.sample(t,2,2+error,180,1,t,.032,true,.09)
     if(seek!==null)commands.push(Math.round((seek-2)*1000))
   }
-  assert.deepEqual(commands,[90,50,90])
+  assert.deepEqual(commands,[90,64,90])
 })
 
 test('a new sustained interruption recovers even if prior compensation failed',()=>{
@@ -105,8 +105,8 @@ test('a new sustained interruption recovers even if prior compensation failed',(
     if (s.sample(t,10,10+error,200,4,t,.03,true,.09)!==null) commands.push(t)
     if(t===6000)assert.equal(s.holding,true)
   }
-  assert.equal(commands.length,3)
-  assert.ok(commands[2]>7700)
+  assert.ok(commands.length>=3)
+  assert.ok(commands.at(-1)>7700)
 })
 
 test('a -222 ms stall just after an unrelated 30 ms correction does not wait eight seconds',()=>{
@@ -146,18 +146,34 @@ function observe(sync, from, to, ms, track=1, buffered=true, version=1, referenc
   return commands
 }
 
-test('one buffered precision pause per track, even across resume and reset',()=>{
-  for (const ms of [-20,-15,17,20]){
+test('stable small errors get repeated buffered corrections with bounded feedback',()=>{
+  for (const ms of [-24,-15,6,10,17,20]){
     const s=new YouTubeAutoSync()
-    assert.deepEqual(observe(s,0,30000,ms),[[3600,10.082,true,true]])
-    s.restart()
-    assert.deepEqual(observe(s,30000,93000,ms,1,true,2),[])
-    assert.equal(observe(s,93000,100000,-120).length,1)
+    const actions=observe(s,0,95000,ms)
+    assert.deepEqual(actions[0],[3600,10.082,true,true])
+    assert.ok(actions.length>=3 && actions.length<=5)
+    assert.ok((actions[1][1]-10.082)*ms<0)
+    assert.ok(Math.abs(actions[1][1]-10.082)<=.01201)
+    assert.deepEqual(observe(s,95000,150000,5),[])
   }
+})
+test('150 ms polling recovers a persistent 40 ms miss even after two attempts',()=>{
+  const s=new YouTubeAutoSync(), times=[]
+  for(let t=0;t<40000;t+=150){
+    const seek=s.sample(t,10,9.96,180,1,Math.floor(t/300)*300,.025,false,.09,.082,1,true,-40)
+    if(seek!=null) times.push([t,s.usePause])
+  }
+  assert.deepEqual(times[0],[750,false])
+  assert.ok(times.length>=3 && times[2][1])
+})
+test('a new major stall bypasses the fine cooldown',()=>{
+  const s=new YouTubeAutoSync()
+  assert.equal(observe(s,0,4500,9).length,1)
+  assert.equal(observe(s,4500,7200,-210).length,1)
 })
 test('no precision pause on jitter, stale samples, shallow buffers or a short plateau',()=>{
   const s=new YouTubeAutoSync()
-  for(const ms of [10,14,22,t=>t%600?18:-18,t=>t%600?13:22])
+  for(const ms of [0,4,5,t=>t%600?18:-18,t=>t%600?13:22])
     assert.deepEqual(observe(s,0,9000,ms),[])
   assert.deepEqual(observe(s,10000,20000,17,1,true,1,()=>123),[])
   assert.deepEqual(observe(s,20000,30000,17,1,false),[])
@@ -168,9 +184,9 @@ test('no precision pause on jitter, stale samples, shallow buffers or a short pl
 test('manual sync delays refinement and rapid track changes share a cooldown',()=>{
   const s=new YouTubeAutoSync()
   s.interrupted(0)
-  assert.deepEqual(observe(s,0,18000,-18),[[15600,10.082,true,true]])
-  assert.deepEqual(observe(s,18000,75000,17,2,true,2),[])
-  assert.deepEqual(observe(s,75000,81000,17,2,true,2),[[79200,10.082,true,true]])
+  assert.deepEqual(observe(s,0,18000,-18),[[8100,10.082,true,true]])
+  assert.deepEqual(observe(s,18000,19800,17,2,true,2),[])
+  assert.deepEqual(observe(s,19800,27000,17,2,true,2),[[21600,10.082,true,true]])
 })
 
 test('a few outliers in a steady two-player trace do not prevent refinement',()=>{

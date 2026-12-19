@@ -33,6 +33,7 @@ import HostSyncPanel from './HostSyncPanel'
 import StreamPlayer from './StreamPlayer'
 import Diagnostics, { type Telemetry } from './Diagnostics'
 import FileUpload from './FileUpload'
+import Members from './Members'
 import { roomApiUrl, youtubeSearchUrl } from './endpoints'
 import { parseYoutubeId } from './links'
 import { useRoom, type RoomSnapshot } from './useRoom'
@@ -98,7 +99,7 @@ function Home({ enter }: { enter: (id: string) => void }) {
       }
       if (!response.ok) throw new Error()
       const { roomId, hostToken } = await response.json()
-      if (typeof hostToken !== 'string' || !/^[a-f0-9]{12}$/.test(roomId)) throw new Error()
+      if (typeof hostToken !== 'string' || !/^[a-f0-9]{32}$/.test(roomId)) throw new Error()
       rememberHost(roomId, hostToken)
       enter(roomId)
     } catch {
@@ -542,6 +543,7 @@ function Room({ id }: { id: string }) {
     return () => clearInterval(timer)
   }, [serverNow])
   const isHost = role === 'host'
+  const cohost = !isHost && session.access?.permissions.control
   // Move to the new player after an explicit selection, never on a queue edit.
   useEffect(() => {
     if (isHost && room && selection.current?.version === room.version && (room.videoId || room.file)) {
@@ -610,7 +612,7 @@ function Room({ id }: { id: string }) {
         <div className="room-head">
           <div>
             <p className="room-role">
-              {isHost ? tr('მასპინძელი') : room ? tr('სტუმარი') : tr('დაკავშირება')}
+              {isHost ? tr('მასპინძელი') : cohost ? tr('თანაწამყვანი') : room ? tr('სტუმარი') : tr('დაკავშირება')}
             </p>
             <h1>{tr('მოსასმენი ოთახი')}</h1>
           </div>
@@ -630,6 +632,12 @@ function Room({ id }: { id: string }) {
             )}
           </div>
         </div>
+        {session.recovery && connected && <p className="panel recovery" role="status">
+          {session.recovery === 'audio'
+            ? tr('ოთახი აღდგა. ხელახლა ატვირთე ფაილი ან ჩასვი აუდიობმული.')
+            : tr('ოთახი აღდგა. დაკვრა პაუზაზეა.')}
+          {session.access?.locked && ' ' + tr('სტუმრების დასაბრუნებლად გახსენი ოთახი.')}
+        </p>}
         {session.error && (
           <p className="error banner" role="alert">
             {noticeText(session.error)}
@@ -850,7 +858,7 @@ function Room({ id }: { id: string }) {
                 nowMs={now}
               />
             )}
-            {isHost && room && (room.videoId || room.file) && (
+            {(isHost || cohost) && room && (room.videoId || room.file) && (
               <section className="panel transport">
                 <div>
                   <h2 className="panel-title">{tr('ოთახის მართვა')}</h2>
@@ -906,6 +914,7 @@ function Room({ id }: { id: string }) {
           </div>
           <aside className="room-side">
             <Queue session={session} play={playMusic} busy={!connected || commandPending || uploading} />
+            {connected && <Members session={session} />}
             {room && <Share id={id} session={session} />}
             <details className="panel diagnostics">
               <summary className="panel-title">{tr('დიაგნოსტიკა')}</summary>
@@ -971,7 +980,7 @@ function App() {
     window.addEventListener('popstate', f)
     return () => window.removeEventListener('popstate', f)
   }, [])
-  const id = path.match(/^\/r\/([a-f0-9]{12})\/?$/)?.[1]
+  const id = path.match(/^\/r\/([a-f0-9]{12}(?:[a-f0-9]{20})?)\/?$/)?.[1]
   return id ? (
     <Room key={id} id={id} />
   ) : (

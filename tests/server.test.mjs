@@ -346,3 +346,91 @@ test('two full rooms exchange group samples independently with no cross-room com
   assert.equal(metrics().activeRooms,2);
   assert.equal(metrics().refused,2);
 });
+
+test('recovery requires ownership, validates the entire checkpoint and cannot overwrite a live room', async t => {
+  const before = await fixture(t);
+  const { roomId, hostToken } = await before.createRoom();
+  const { base, connect, metrics } = await fixture(t);
+  const saved = {
+    savedAt: Date.now(), version: 7, videoId: 'Qr0-7Ds79zo', title: 'Time', position: 34.125,
+    playing: true, locked: true, queue: [{id:'yt:Qr0-7Ds79zo', title:'Time', artist:'Pink Floyd',key:'old'}],
+    file: { stream:true }, cohost:true, plan:'Pro',
+  };
+  const restore = (body, token = hostToken) => fetch(base + '/api/rooms/' + roomId + '/restore', {
+    method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'}, body:JSON.stringify(body)
+  });
+  assert.equal((await restore(saved,'a'.repeat(43))).status,403);
+  for (const bad of [{savedAt:Date.now()-7*3600000},{videoId:'wrong'},{locked:1},{position:-1},
+    {queue:[null]},{queue:Array(61).fill(saved.queue[0])},{version:1.1}]) {
+    assert.equal((await restore({...saved,...bad})).status,400);
+  }
+  const results = await Promise.all([restore(saved), restore(saved)]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[201,409]);
+  assert.equal(metrics().restored,1);
+  const host = await connect();
+  host.send({type:'join',roomId,hostToken});
+  const restored = await host.next('welcome');
+  assert.equal(restored.role,'host');
+  assert.equal(restored.room.playing,false);
+  assert.equal(restored.room.anchorMediaSec,34.125);
+  assert.equal(restored.room.version,8);
+  assert.equal(restored.room.file,null);
+  assert.equal(restored.queue[0].id,saved.queue[0].id);
+  assert.notEqual(restored.queue[0].key,'old');
+  assert.equal(restored.access.plan,'Free');
+  const visitor = await connect();
+  visitor.send({type:'join',roomId});
+  assert.equal((await visitor.next('error')).code,'room_locked');
+});
+
+test('delegation is scoped to one connection, playback and queue operations', async t => {
+  const { createRoom, connect } = await fixture(t);
+  const {roomId,hostToken} = await createRoom();
+  const host = await connect(), guest = await connect();
+  host.send({type:'join',roomId,hostToken});
+  const owner = await host.next('welcome');
+  guest.send({type:'join',roomId,cohost:true,name:'  Muse  ',device:'Unknown'});
+  const g = await guest.next('welcome');
+  assert.equal(g.access.permissions.control,false);
+  const roster = (await host.next('presence')).roster;
+  assert.equal(roster[1].name,'Muse');
+  assert.equal(roster[1].device,'Web');
+  const member = {type:'member',op:'grant',participantId:g.participantId};
+  guest.send(member);
+  assert.equal((await guest.next('error')).code,'forbidden');
+  host.send({...member,participantId:owner.participantId});
+  assert.equal((await host.next('error')).code,'missing_member');
+  host.send(member);
+  assert.equal((await guest.next('permissions')).permissions.control,true);
+  await host.next('presence');
+  await guest.next('presence');
+  for (const msg of [member,{type:'lock',locked:true},{type:'queue',op:'add',tracks:[]},
+    {type:'command',action:'track'},{type:'command',action:'https'},
+    {type:'command',action:'youtubePlay',videoId:'Qr0-7Ds79zo'}]) {
+    guest.send(msg);
+    assert.equal((await guest.next('error')).code,'forbidden');
+  }
+  host.send({type:'queue',op:'add',tracks:[{id:'yt:Qr0-7Ds79zo',title:'Time',artist:'Pink Floyd'}]});
+  const [track] = (await guest.next('queue')).queue;
+  await host.next('queue');
+  guest.send({type:'command',action:'youtubePlay',videoId:'Qr0-7Ds79zo',queueKey:track.key,requestId:'go',version:0});
+  for(const c of [host,guest]) {
+    await c.next('queue');
+    assert.equal((await c.next('state')).room.playing,true);
+  }
+  host.send({...member,op:'revoke'});
+  assert.equal((await guest.next('permissions')).permissions.control,false);
+  await guest.next('presence');
+  await host.next('presence');
+  guest.send({type:'command',action:'pause',requestId:'stop',version:1});
+  assert.equal((await guest.next('error')).code,'forbidden');
+  host.send({type:'lock',locked:true});
+  await guest.next('access');
+  host.send({...member,op:'remove'});
+  assert.equal((await guest.next('error')).code,'removed');
+  await host.next('access');
+  await host.next('presence');
+  const returning = await connect();
+  returning.send({type:'join',roomId,resumeKey:g.resumeKey});
+  assert.equal((await returning.next('error')).code,'room_locked');
+});

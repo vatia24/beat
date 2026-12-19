@@ -9,12 +9,13 @@ import { AudioRequestError, createAudioStore } from './audio-store.mjs';
 import { youtubeGroup } from './youtube-group.mjs'
 import { startStream, httpsPcm } from './stream.mjs';
 import { audioUrl } from './https-audio.mjs';
-import { beta, clientKey, limiter, permissions } from './access.mjs';
+import { beta, clientKey, limiter, permissions, displayName } from './access.mjs';
+import { newRoom, roomAddress, readSnapshot } from './recovery.mjs';
 
 const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
-const roomRoute = /^\/r\/[a-f0-9]{12}\/?$/;
+const roomRoute = /^\/r\/[a-f0-9]{12}(?:[a-f0-9]{20})?\/?$/;
 const videoIdPattern = /^[A-Za-z0-9_-]{11}$/;
-const audioRoute = /^\/api\/rooms\/([a-f0-9]{12})\/audio(?:\/([a-zA-Z0-9_-]{1,60}))?$/;
+const audioRoute = /^\/api\/rooms\/([a-f0-9]{32})\/audio(?:\/([a-zA-Z0-9_-]{1,60}))?$/;
 const contentTypes = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -126,7 +127,7 @@ export function createBeatroomServer({
   if (!Number.isInteger(capacity) || capacity < 2) throw new Error('Invalid room capacity');
   const createLimit = limiter(12, 5000);
   const upgradeLimit = limiter(96, 250);
-  const totals = { created: 0, refused: 0, resumed: 0, serverErrors: 0, streamBusy: 0 };
+  const totals = { created: 0, restored: 0, refused: 0, resumed: 0, serverErrors: 0, streamBusy: 0 };
   const rooms = new Map();
   const searchRequests = new Map();
   const videoCache = new Map();
@@ -170,6 +171,9 @@ export function createBeatroomServer({
     return Array.from(room.sockets.entries()).map(([socket, meta]) => ({
       participantId: meta.participantId,
       role: meta.role,
+      name: meta.name,
+      device: meta.device,
+      cohost: meta.cohost,
     }));
   }
 
@@ -268,8 +272,9 @@ export function createBeatroomServer({
         videoCache.set(cacheKey,{until:now()+900000,data:payload});
         return respond(response,200,payload);
       }
-      if (pathname === '/api/rooms' && (request.method === 'POST' || request.method === 'OPTIONS')) {
-        if (!allowApi(request, response, origin, ['POST'], 'Content-Type')) return;
+      const restore = /^\/api\/rooms\/([a-f0-9]{32})\/restore$/.exec(pathname);
+      if ((restore || pathname === '/api/rooms') && (request.method === 'POST' || request.method === 'OPTIONS')) {
+        if (!allowApi(request, response, origin, ['POST'], restore ? 'Content-Type, Authorization' : 'Content-Type')) return;
         const retryMs = createLimit(clientKey(request), now());
         if (retryMs) {
           totals.refused++;
@@ -278,16 +283,22 @@ export function createBeatroomServer({
         }
         if (rooms.size >= 4096) prune();
         if (rooms.size >= 4096) return respond(response, 503, { error: 'server_busy' });
-        let id;
-        do { id = randomBytes(6).toString('hex'); } while (rooms.has(id));
-        const hostToken = randomBytes(32).toString('base64url');
-        const created = now();
-        const state = { id, version: 0, videoId: null, file: null, playing: false, anchorServerMs: created, anchorMediaSec: 0 };
-        totals.created++;
-        rooms.set(id, { state, queue: [], hostToken, locked: false, returning: new Map(), members: new Set(), readyMembers: new Set(), audio: null, seen: new Set(), emptySince: created, sockets: new Map() });
-        return respond(response, 201, { roomId: id, hostToken });
+        const hostToken = restore ? /^Bearer ([\w-]{43})$/.exec(request.headers.authorization ?? '')?.[1]
+          : randomBytes(32).toString('base64url');
+        if (!hostToken || (restore && roomAddress(hostToken) !== restore[1])) return respond(response,403,{error:'forbidden'});
+        const saved = restore ? await readSnapshot(request) : undefined;
+        if (restore && !saved) return respond(response,400,{error:'invalid_snapshot'});
+        const room = newRoom(hostToken, now(), saved);
+        if (!room) return respond(response,400,{error:'invalid_snapshot'});
+        const id = room.state.id;
+        // A concurrent reconnect must never replace an active room.
+        if (rooms.has(id)) return respond(response,409,{error:'already_exists'});
+        if (rooms.size >= 4096) return respond(response,503,{error:'server_busy'});
+        rooms.set(id,room);
+        if (restore) totals.restored++; else totals.created++;
+        return respond(response,201,restore ? {roomId:id} : {roomId:id,hostToken});
       }
-      const segment = /^\/api\/rooms\/([a-f0-9]{12})\/audio\/([a-f0-9]{32})\/(manifest|\d{1,8})$/.exec(pathname);
+      const segment = /^\/api\/rooms\/([a-f0-9]{32})\/audio\/([a-f0-9]{32})\/(manifest|\d{1,8})$/.exec(pathname);
       if (segment) {
         if (!allowApi(request, response, origin, ['GET'], 'Content-Type')) return;
         const room = rooms.get(segment[1]);
@@ -361,6 +372,8 @@ export function createBeatroomServer({
     let room;
     let role;
     const messageLimit = limiter(100, 25, 1);
+    const renameLimit = limiter(4, 1500, 1);
+    const rights = () => permissions(role, room?.sockets.get(socket)?.cohost);
     socket.participantId = randomBytes(4).toString('hex');
     socket.sampleTokens = 5;
     socket.lastSampleAt = now();
@@ -402,7 +415,7 @@ export function createBeatroomServer({
         if (room) return fail('already_joined', 'Already joined');
         role = hostMatches(requested.hostToken, msg.hostToken) ? 'host' : 'guest';
         const previous = typeof msg.resumeKey === 'string' && [...requested.members].find(s =>
-          s.resumeKey === msg.resumeKey && requested.sockets.get(s)?.role === role);
+          !s.removed && s.resumeKey === msg.resumeKey && requested.sockets.get(s)?.role === role);
         const returning = previous || requested.returning.get(msg.resumeKey) > received;
         const reserveHost = role === 'guest' && ![...requested.sockets.values()].some(m => m.role === 'host');
         const full = !previous && requested.members.size >= capacity - Number(reserveHost);
@@ -424,7 +437,8 @@ export function createBeatroomServer({
         clearTimeout(joinTimeout);
         room.members.add(socket);
         clearTimeout(room.streamExpiry);
-        room.sockets.set(socket, { participantId: socket.participantId, role });
+        const device = ['iPhone','iPad','Android','Desktop'].includes(msg.device) ? msg.device : 'Web';
+        room.sockets.set(socket, { participantId: socket.participantId, role, name: displayName(msg.name), device, cohost: false });
         send(socket, {
           type: 'welcome', queue: room.queue,
           access: { ...beta, capacity, locked: room.locked, permissions: permissions(role) },
@@ -439,6 +453,26 @@ export function createBeatroomServer({
         broadcast(room, { type: 'presence', participants: room.members.size, roster: roster(room) }, socket);
         if (previous && room.state.file) broadcast(room, readiness(room), socket);
         return;
+      }
+      if (room && msg.type === 'rename') {
+        if (renameLimit(0, received)) return fail('slow_down', 'Slow down', 'rename');
+        room.sockets.get(socket).name = displayName(msg.name);
+        return broadcast(room, { type: 'presence', participants: room.members.size, roster: roster(room) });
+      }
+      if (msg.type === 'member') {
+        if (!room || !rights().manage) return fail('forbidden', 'Host only', 'member');
+        const target = [...room.members].find(s => s.participantId === msg.participantId);
+        const meta = room.sockets.get(target);
+        if (!target || meta?.role !== 'guest') return fail('missing_member', 'Guest unavailable', 'member');
+        if (msg.op === 'remove') {
+          target.removed = true;
+          send(target, { type: 'error', code: 'removed', message: 'Removed by host' });
+          return target.close(4003, 'Removed by host');
+        }
+        if (msg.op !== 'grant' && msg.op !== 'revoke') return fail('invalid_message', 'Unknown operation', 'member');
+        meta.cohost = msg.op === 'grant';
+        send(target, { type: 'permissions', permissions: permissions('guest', meta.cohost) });
+        return broadcast(room, { type: 'presence', participants: room.members.size, roster: roster(room) });
       }
       if (msg.type === 'lock') {
         if (!room || !permissions(role).lock) return fail('forbidden', 'Host only', 'lock');
@@ -482,7 +516,7 @@ export function createBeatroomServer({
         return;
       }
       if (msg.type === 'queue') {
-        if (!room || !permissions(role).editQueue) return fail('forbidden','Host only','queue');
+        if (!room || !rights().editQueue || (role !== 'host' && msg.op === 'add')) return fail('forbidden','Host only','queue');
         const list = room.queue;
         const index = list.findIndex(t=>t.key === msg.key);
         if (msg.op === 'add' && Array.isArray(msg.tracks)) {
@@ -501,7 +535,10 @@ export function createBeatroomServer({
       if (msg.type !== 'command') return fail('invalid_message', 'უცნობი შეტყობინებაა.');
       const { requestId, action, version, videoId } = msg;
       if (!room) return fail('not_joined', 'ჯერ ოთახში შედი.', requestId);
-      if (!permissions(role).control) return fail('forbidden', 'ოთახის დაკვრას მასპინძელი მართავს.', requestId);
+      const delegated = action === 'play' || action === 'pause' ||
+        (action === 'youtubePlay' && !room.state.file && typeof msg.queueKey === 'string' && !!msg.queueKey);
+      if (!rights().control || (role !== 'host' && !delegated))
+        return fail('forbidden', 'ოთახის დაკვრას მასპინძელი მართავს.', requestId);
       if (typeof requestId !== 'string' || !requestId.length || requestId.length > 128) {
         return fail('invalid_command', 'ბრძანების იდენტიფიკატორი არასწორია.');
       }
@@ -582,7 +619,7 @@ export function createBeatroomServer({
     socket.on('close', () => {
       clearTimeout(joinTimeout);
       if (!room?.members.has(socket)) return;
-      if (role === 'guest') {
+      if (role === 'guest' && !socket.removed) {
         if (room.returning.size >= capacity * 2) room.returning.delete(room.returning.keys().next().value);
         room.returning.set(socket.resumeKey, now() + 120_000);
       }

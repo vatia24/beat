@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { SessionClock, type RoomSnapshot, type QueueItem, type Song } from './protocol'
 import { roomSocketUrl } from './endpoints'
+import { hostBackup } from './recovery'
 import type { PlaybackSamplePayload, StoredSample } from './sync-diagnostics'
 
 export type { RoomSnapshot } from './protocol'
@@ -28,7 +29,7 @@ interface RoomAccess {
   capacity: number
   queueLimit: number
   locked: boolean
-  permissions: { control: boolean; editQueue: boolean; upload: boolean; lock: boolean }
+  permissions: { control: boolean; editQueue: boolean; upload: boolean; lock: boolean; manage: boolean }
 }
 
 type ServerMessage =
@@ -37,6 +38,7 @@ type ServerMessage =
   | { type: 'queue'; queue: QueueItem[] }
   | { type: 'welcome'; resumeKey: string; access: RoomAccess; queue?: QueueItem[]; room: RoomSnapshot; role: Role; participants: number; participantId: string; roster: RosterEntry[] }
   | { type: 'access'; locked: boolean }
+  | { type: 'permissions'; permissions: RoomAccess['permissions'] }
   | { type: 'state'; room: RoomSnapshot }
   | { type: 'presence'; participants: number; roster: RosterEntry[] }
   | { type: 'readiness'; fileId: string | null; ready: number }
@@ -48,6 +50,17 @@ type ServerMessage =
 export interface RosterEntry {
   participantId: string
   role: Role
+  name: string
+  device: string
+  cohost: boolean
+}
+
+function deviceType() {
+  const ua = navigator.userAgent
+  if (/iPhone/.test(ua)) return 'iPhone'
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'iPad'
+  if (/Android/.test(ua)) return 'Android'
+  return 'Desktop'
 }
 
 function explainError(code: string) {
@@ -61,6 +74,9 @@ function explainError(code: string) {
     case 'room_not_found': return 'ოთახი ვერ მოიძებნა. სთხოვე მასპინძელს ახალი ბმული.'
     case 'room_full': return 'ოთახი სავსეა. სცადე ხელახლა, როცა ადგილი გათავისუფლდება.'
     case 'room_locked': return 'ოთახი ჩაკეტილია. სთხოვე მასპინძელს გახსნა და ხელახლა სცადე.'
+    case 'removed': return 'მასპინძელმა ოთახიდან გაგთიშა.'
+    case 'missing_member': return 'მონაწილე უკვე გავიდა ოთახიდან.'
+    case 'slow_down': return 'ცოტა ხანში ისევ სცადე.'
     case 'forbidden': return 'ამ ოთახის მართვა მხოლოდ მასპინძელს შეუძლია.'
     case 'stale_version': return 'ოთახის მდგომარეობა შეიცვალა. გადაამოწმე და ხელახლა სცადე.'
     case 'invalid_video': return 'ვიდეოს ბმული ვერ ამოვიცანით.'
@@ -92,12 +108,14 @@ export function useRoom(roomId: string, hostToken: string | null) {
   const [rtt, setRtt] = useState<number | null>(null)
   const [clockReady, setClockReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [recovery, setRecovery] = useState<'room' | 'audio' | null>(null)
   const [queue,setQueue] = useState<QueueItem[]>([])
   const [commandPending, setCommandPending] = useState(false)
   const clock = useRef(new SessionClock())
   const socket = useRef<WebSocket | null>(null)
   const snapshot = useRef<RoomSnapshot | null>(null)
   const canControl = useRef(false)
+  const name = useRef('')
   const pending = useRef<{ requestId: string; version: number; timeout: number } | null>(null)
 
   const serverNow = useCallback(() => clock.current.now(performance.now()), [])
@@ -129,6 +147,15 @@ export function useRoom(roomId: string, hostToken: string | null) {
     let joinDeadline: number | undefined
     let attempts = 0
     let resumeKey: string | undefined
+    const backup = hostBackup(roomId, hostToken)
+    let hostJoined = false
+    let locked = false
+    let tracks: QueueItem[] = []
+    let recoveringSince = 0
+    function checkpoint() {
+      if (hostJoined && snapshot.current) backup.save(snapshot.current, locked, tracks, serverNow())
+    }
+    const saveTimer = hostToken ? window.setInterval(checkpoint, 5000) : undefined
     let sampleTimer: number | undefined
     let probeNow: (() => void) | null = null
 
@@ -156,6 +183,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
         }
       if (localReady.current && localReady.current.fileId !== value.file?.id) localReady.current = null
       snapshot.current = value
+      checkpoint()
       setRoom(value)
       if (pending.current && value.version > pending.current.version) clearCommand()
     }
@@ -221,12 +249,13 @@ export function useRoom(roomId: string, hostToken: string | null) {
 
       ws.onopen = () => {
         if (disposed || ws !== socket.current) return
-        ws.send(JSON.stringify({ type: 'join', roomId, hostToken: hostToken || undefined, resumeKey }))
+        ws.send(JSON.stringify({ type: 'join', roomId, hostToken: hostToken || undefined, resumeKey,
+          name: name.current, device: deviceType() }))
         lastReply = performance.now()
         probeNow = ping
         ping()
       }
-      ws.onmessage = event => {
+      ws.onmessage = async event => {
         const received = performance.now()
         if (disposed || ws !== socket.current) return
         let message: ServerMessage
@@ -238,15 +267,29 @@ export function useRoom(roomId: string, hostToken: string | null) {
           case 'youtubeGroup':
             if (message.version === snapshot.current?.version) setGroup(message)
             break
-          case 'queue': setQueue(message.queue); break
+          case 'queue':
+            tracks = message.queue
+            setQueue(tracks)
+            checkpoint()
+            break
           case 'access':
+            locked = message.locked
+            checkpoint()
             setAccess(old => old && { ...old, locked: message.locked })
+            break
+          case 'permissions':
+            canControl.current = message.permissions.control
+            setAccess(old => old && { ...old, permissions: message.permissions })
             break
           case 'welcome':
             window.clearTimeout(joinDeadline)
             resumeKey = message.resumeKey
             setAccess(message.access)
-            setQueue(message.queue || [])
+            recoveringSince = 0
+            hostJoined = message.role === 'host'
+            locked = message.access.locked
+            tracks = message.queue || []
+            setQueue(tracks)
             attempts = 0
             acceptSnapshot(message.room)
             canControl.current = message.role === 'host' && message.access.permissions.control
@@ -262,6 +305,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
             }
             break
           case 'state':
+            setRecovery(null)
             acceptSnapshot(message.room)
             break
           case 'presence':
@@ -312,12 +356,29 @@ export function useRoom(roomId: string, hostToken: string | null) {
             break
           }
           case 'error':
+            if (message.code === 'room_not_found' && (backup.available() || resumeKey)) {
+              recoveringSince ||= Date.now()
+              if (Date.now() - recoveringSince < 90000) {
+                setRoom(null)
+                setError('ოთახის აღდგენას ველოდებით…')
+                if (backup.available()) {
+                  const result = await backup.restore().catch(() => 'retry' as const)
+                  if (disposed || ws !== socket.current) return
+                  if (result === 'room' || result === 'audio') setRecovery(result)
+                  if (!result) terminal = true
+                }
+                if (!terminal) { ws.close(); return }
+              }
+            }
             if (message.room) acceptSnapshot(message.room)
             if (!message.requestId || message.requestId === pending.current?.requestId) clearCommand()
             setError(explainError(message.code))
-            if (['room_not_found','room_full','room_locked'].includes(message.code)) {
+            if (['room_not_found','room_full','room_locked','removed'].includes(message.code)) {
               terminal = true
               setRoom(null)
+              setQueue([])
+              setRole('guest')
+              setAccess(null)
               ws.close()
             }
             break
@@ -331,7 +392,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
         window.clearTimeout(sampleTimer)
         resetConnection()
         if (!terminal && !pageInactive) {
-          setError('სერვერთან კავშირი გაწყდა. ვცდილობთ აღდგენას.')
+          setError(recoveringSince ? 'ოთახის აღდგენას ველოდებით…' : 'სერვერთან კავშირი გაწყდა. ვცდილობთ აღდგენას.')
           const backoff = Math.min(8000, 500 * 2 ** Math.min(4, attempts++))
           retry = window.setTimeout(connect, backoff + Math.random() * 200)
         }
@@ -345,6 +406,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
       else connect()
     }
     function hidePage() {
+      checkpoint()
       pageInactive = true
       window.clearTimeout(retry)
       socket.current?.close()
@@ -361,6 +423,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
     document.addEventListener('visibilitychange', wake)
     return () => {
       disposed = true
+      window.clearInterval(saveTimer)
       window.clearTimeout(joinDeadline)
       window.clearTimeout(retry)
       window.clearTimeout(sampleTimer)
@@ -373,7 +436,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
       socket.current?.close()
       socket.current = null
     }
-  }, [roomId, hostToken, clearCommand])
+  }, [roomId, hostToken, clearCommand, serverNow])
 
   const sendCommand = useCallback((action: RoomAction, videoId?: string, options?: { startPolicy?: StartPolicy; version?: number; audioUrl?: string; queueKey?: string; title?: string }) => {
     const ws = socket.current
@@ -418,8 +481,19 @@ export function useRoom(roomId: string, hostToken: string | null) {
     if (ws?.readyState === WebSocket.OPEN && canControl.current && access?.permissions.lock)
       ws.send(JSON.stringify({type: 'lock', locked}))
   }
+  function rename(value: string) {
+    const ws = socket.current
+    if (ws?.readyState !== WebSocket.OPEN) return
+    name.current = value.trim()
+    ws.send(JSON.stringify({ type: 'rename', name: name.current }))
+  }
+  function manage(participantId: string, op: 'grant' | 'revoke' | 'remove') {
+    const ws = socket.current
+    if (ws?.readyState === WebSocket.OPEN && access?.permissions.manage)
+      ws.send(JSON.stringify({ type:'member', participantId, op }))
+  }
   return {
-    group, startShift, reportYoutube, queue, editQueue, access, lockRoom,
+    group, startShift, reportYoutube, queue, editQueue, access, lockRoom, recovery, manage, rename,
     room,
     role,
     connected,

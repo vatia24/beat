@@ -25,9 +25,9 @@ export function Queue({
   play: (t: QueueItem) => void
   busy: boolean
 }) {
-  const { queue, editQueue, role } = session
+  const { queue, editQueue } = session
   if (!queue.length) return null
-  const host = role === 'host'
+  const host = session.access?.permissions.editQueue
   return (
     <section className="panel library room-queue">
       <div className="queue-title">
@@ -43,7 +43,7 @@ export function Queue({
       <div className="music-row queue-next">
         <small>{session.room?.playing ? tr('შემდეგი ტრეკი') : tr('პირველი ტრეკი')}</small>
         {host && (
-          <button disabled={busy} onClick={() => play(queue[0])}>
+          <button disabled={busy || (session.role !== 'host' && !!session.room?.file)} onClick={() => play(queue[0])}>
             {session.room?.playing ? tr('შემდეგი ▶') : tr('რიგის დაწყება ▶')}
           </button>
         )}

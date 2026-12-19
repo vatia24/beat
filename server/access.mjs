@@ -3,9 +3,14 @@ import { isIP } from 'node:net'
 // Operational ceilings are independent of billing. A client never selects a plan.
 export const beta = Object.freeze({ plan: 'Free', queueLimit: 60, capacity: 24 })
 
-export function permissions(role) {
+export function permissions(role, cohost = false) {
   const host = role === 'host'
-  return { control: host, editQueue: host, upload: host, lock: host }
+  return { control: host || cohost, editQueue: host || cohost, upload: host, lock: host, manage: host }
+}
+
+export function displayName(name) {
+  if (typeof name !== 'string') return ''
+  return Array.from(name.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().replace(/\s+/g, ' ')).slice(0,24).join('')
 }
 
 export function clientKey(request) {

@@ -46,7 +46,7 @@ export class YouTubeResync {
     // First seek to the current target. Its *settled* residual tells us the
     // local seek bias. A second, signed feed-forward adjustment is the limit.
     if (this.seeks === 2 || Math.abs(residual) > this.previousError + 0.01 || (this.seeks === 1 && Math.abs(residual) > maxCompensationSec)) {
-      return { kind: "finish", message: measured + " გასწორება სრულად ვერ მოხერხდა. განმეორებითი გადახვევები შეწყდა." };
+      return { kind: "finish", message: measured + " ხელით გასწორების შემდეგ მცირე აცდენა დარჩა." };
     }
     const destination = Math.max(0, target + this.lead - (this.seeks === 1 ? residual : 0));
     if (duration > 0 && destination >= duration - 1) {

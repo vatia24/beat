@@ -53,7 +53,7 @@ export async function* audioBytes(url, signal, log) {
       }
       if (status !== 200) throw Error('http_' + status)
       const type = response.headers['content-type']?.split(';')[0].trim().toLowerCase()
-      if (!type?.startsWith('audio/') && type !== 'application/octet-stream' && type !== 'application/ogg') throw Error('not_audio')
+      if (!type?.startsWith('audio/') && !['application/octet-stream','application/ogg','application/flac','application/mp4','video/mp4','video/webm'].includes(type)) throw Error('not_audio')
       if (Number(response.headers['content-length']) > maxBytes) throw Error('too_large')
       let total = 0
       for await (const chunk of response) {

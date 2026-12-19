@@ -1,3 +1,4 @@
+import { tr, noticeText } from './locale'
 import { roomAudio, audioUnlocked } from './roomAudio'
 import { useEffect, useRef, useState } from 'react'
 import { mediaFileUrl } from './endpoints'
@@ -29,17 +30,17 @@ interface Voice {
 }
 
 const messages = {
-  LOADING: 'ფაილი იტვირთება…',
-  DECODING: 'აუდიო დაკვრისთვის მზადდება…',
-  LOCKED: 'ფაილი მზადაა. ჩართე ხმა ამ ტელეფონზე.',
-  INTERRUPTED: 'ხმა შეჩერებულია. გასაგრძელებლად ჩართე ხმა ამ ტელეფონზე.',
-  WAITING: 'სესიის საათს ველოდებით…',
-  READY: 'ტელეფონი მზადაა საერთო სტარტისთვის.',
-  PAUSED: 'დაკვრა დაპაუზებულია.',
-  SCHEDULED: 'საერთო სტარტი დაგეგმილია.',
-  PLAYING: 'უკრავს ამ ტელეფონზე. ავტომატური სინქრონიზაცია ჩართულია.',
-  ENDED: 'ფაილის დაკვრა დასრულდა.',
-  ERROR: 'ფაილი ვერ მომზადდა.',
+  LOADING: tr("ფაილი იტვირთება…"),
+  DECODING: tr("აუდიო დაკვრისთვის მზადდება…"),
+  LOCKED: tr("ფაილი მზადაა. ჩართე ხმა ამ ტელეფონზე."),
+  INTERRUPTED: tr("ხმა შეჩერებულია. გასაგრძელებლად ჩართე ხმა ამ ტელეფონზე."),
+  WAITING: tr("სესიის საათს ველოდებით…"),
+  READY: tr("ტელეფონი მზადაა საერთო სტარტისთვის."),
+  PAUSED: tr("დაკვრა დაპაუზებულია."),
+  SCHEDULED: tr("საერთო სტარტი დაგეგმილია."),
+  PLAYING: tr("უკრავს ამ ტელეფონზე. ავტომატური სინქრონიზაცია ჩართულია."),
+  ENDED: tr("ფაილის დაკვრა დასრულდა."),
+  ERROR: tr("ფაილი ვერ მომზადდა."),
 }
 type PlayerState = keyof typeof messages
 
@@ -289,11 +290,11 @@ export default function FilePlayer(props: Props) {
         }
         const resumed = context.resume()
         void resumed.then(() => { if (!disposed) { setError(''); tick() } }).catch(() => {
-          if (!disposed) setError('ხმის ჩართვა ვერ მოხერხდა. დაბრუნდი გვერდზე და კვლავ შეეხე ღილაკს.')
+          if (!disposed) setError(tr("ხმის ჩართვა ვერ მოხერხდა. დაბრუნდი გვერდზე და კვლავ შეეხე ღილაკს."))
         })
         tick()
       } catch {
-        setError('ამ ბრაუზერში აუდიოს ჩართვა ვერ მოხერხდა.')
+        setError(tr("ამ ბრაუზერში აუდიოს ჩართვა ვერ მოხერხდა."))
       }
     }
 
@@ -313,8 +314,8 @@ export default function FilePlayer(props: Props) {
       } catch {
         if (disposed) return
         const why = stage === 'DECODING'
-          ? 'ეს ტელეფონი ფაილს ვერ კითხულობს. სცადე სხვა MP3 ან WAV ფაილი.'
-          : 'ჩამოტვირთვა ვერ დასრულდა. შეამოწმე კავშირი და ხელახლა სცადე.'
+          ? tr("ეს ტელეფონი ფაილს ვერ კითხულობს. სცადე სხვა MP3 ან WAV ფაილი.")
+          : tr("ჩამოტვირთვა ვერ დასრულდა. შეამოწმე კავშირი და ხელახლა სცადე.")
         stage = 'ERROR'
         setError(why)
         tick()
@@ -362,26 +363,26 @@ export default function FilePlayer(props: Props) {
     actions.current?.refresh()
   }
 
-  return <section className="panel player-panel" aria-label="აუდიოფაილის პლეერი">
-    <div className="panel-heading"><h2 className="panel-title">აუდიოფაილის პლეერი</h2></div>
+  return <section className="panel player-panel" aria-label={tr("აუდიოფაილის პლეერი")}>
+    <div className="panel-heading"><h2 className="panel-title">{tr("აუდიოფაილის პლეერი")}</h2></div>
     <p className="status-note" style={{ overflowWrap: 'anywhere' }}>{props.room.file?.name}</p>
-    <p className="status-note">თითოეულ ტელეფონში ხმის გამოსვლა შეიძლება ოდნავ განსხვავდებოდეს. მცირე სინქრონიზაცია აქ ავტომატურია.</p>
+    <p className="status-note">{tr("მოწყობილობებს შორის მცირე აცდენას პლეერი ავტომატურად ასწორებს.")}</p>
     <div className="player-controls">
-      {canEnable && state !== 'ERROR' && <button className="btn btn-primary" onClick={() => actions.current?.enable()}>ხმის ჩართვა ამ ტელეფონზე</button>}
+      {canEnable && state !== 'ERROR' && <button className="btn btn-primary" onClick={() => actions.current?.enable()}>{tr("ხმის ჩართვა ამ ტელეფონზე")}</button>}
       <button className="btn btn-secondary" disabled={!startReady || !props.room.playing || !props.connected || state === 'WAITING' || state === 'ENDED'}
-        onClick={() => actions.current?.resync()}>ხელახლა სინქრონიზაცია</button>
-      {state === 'ERROR' && <button className="btn btn-secondary" onClick={() => setAttempt(n => n + 1)}>ხელახლა ჩატვირთვა</button>}
+        onClick={() => actions.current?.resync()}>{tr("ხელახლა სინქრონიზაცია")}</button>
+      {state === 'ERROR' && <button className="btn btn-secondary" onClick={() => setAttempt(n => n + 1)}>{tr("ხელახლა ჩატვირთვა")}</button>}
     </div>
   <details className="speaker-offset">
-      <summary>ამ დინამიკის დროებითი გასწორება</summary>
-      <p className="status-note">„დაგვიანებულად ჟღერს“ — ხმას ადრე გაიტანს. „ადრე ჟღერს“ — უკან გადაიწევს.</p>
+      <summary>{tr("ამ დინამიკის დროებითი გასწორება")}</summary>
+      <p className="status-note">{tr("„დაგვიანებულად ჟღერს“ — ხმას ადრე გაიტანს. „ადრე ჟღერს“ — უკან გადაიწევს.")}</p>
       <div className="offset-controls">
-        <button type="button" className="btn btn-secondary" onClick={() => shiftOffset(OFFSET_STEP_MS)}>დინამიკი დაგვიანებულად ჟღერს</button>
-        <button type="button" className="btn btn-secondary" onClick={() => shiftOffset(-OFFSET_STEP_MS)}>დინამიკი ადრე ჟღერს</button>
+        <button type="button" className="btn btn-secondary" onClick={() => shiftOffset(OFFSET_STEP_MS)}>{tr("დინამიკი დაგვიანებულად ჟღერს")}</button>
+        <button type="button" className="btn btn-secondary" onClick={() => shiftOffset(-OFFSET_STEP_MS)}>{tr("დინამიკი ადრე ჟღერს")}</button>
         <span aria-live="polite">{manualOffsetMs > 0 ? '+' : ''}{manualOffsetMs} ms</span>
-        <button type="button" className="btn btn-secondary" onClick={() => { setManualOffsetMs(0); actions.current?.refresh() }}>განულება</button>
+        <button type="button" className="btn btn-secondary" onClick={() => { setManualOffsetMs(0); actions.current?.refresh() }}>{tr("განულება")}</button>
       </div>
     </details>
-    <p className="status-note" role="status">{error || messages[state]}</p>
+    <p className="status-note" role="status">{noticeText(error || messages[state])}</p>
   </section>
 }

@@ -1,3 +1,4 @@
+import { tr } from './locale'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { RoomSnapshot } from './protocol'
 import {
@@ -8,27 +9,27 @@ import {
 } from './sync-diagnostics'
 
 const timingLabels: Record<TimingMethod, string> = {
-  timestamp: 'გამომავალი დრო',
-  latency: 'დაყოვნების შეფასება',
-  unavailable: 'უცნობი',
+  timestamp: tr("გამომავალი დრო"),
+  latency: tr("დაყოვნების შეფასება"),
+  unavailable: tr("უცნობი"),
 }
 
 const stateLabels: Record<string, string> = {
-  LOADING: 'იტვირთება',
-  DECODING: 'იშიფრება',
-  LOCKED: 'ხმა ჩართე',
-  INTERRUPTED: 'გაჩერებული',
-  HIDDEN: 'ფონური რეჟიმი',
-  WAITING: 'საათი',
-  READY: 'მზადაა',
-  PAUSED: 'პაუზა',
-  SCHEDULED: 'სტარტი',
-  PLAYING: 'უკრავს',
-  ENDED: 'დასრულდა',
-  ERROR: 'შეცდომა',
+  LOADING: tr("იტვირთება"),
+  DECODING: tr("იშიფრება"),
+  LOCKED: tr("ხმა ჩართე"),
+  INTERRUPTED: tr("გაჩერებული"),
+  HIDDEN: tr("ფონური რეჟიმი"),
+  WAITING: tr("საათი"),
+  READY: tr("მზადაა"),
+  PAUSED: tr("პაუზა"),
+  SCHEDULED: tr("სტარტი"),
+  PLAYING: tr("უკრავს"),
+  ENDED: tr("დასრულდა"),
+  ERROR: tr("შეცდომა"),
 }
 
-const waitLabels = { decode: 'ფაილის მომზადება', audio: 'ხმის ჩართვა', clock: 'საათის სინქრონიზაცია' }
+const waitLabels = { decode: tr("ფაილის მომზადება"), audio: tr("ხმის ჩართვა"), clock: tr("საათის სინქრონიზაცია") }
 
 function msText(value: number | null) {
   if (value === null || !Number.isFinite(value)) return '—'
@@ -91,47 +92,46 @@ export default function HostSyncPanel({ room, roster, samples, nowMs }: Props) {
   return (
     <section className="panel sync-panel">
       <button type="button" className="sync-toggle" onClick={() => setOpen(v => !v)} aria-expanded={open}>
-        <h2 className="panel-title">მონაწილეთა სინქრონიზაცია</h2>
+        <h2 className="panel-title">{tr("მონაწილეთა სინქრონიზაცია")}</h2>
         <span aria-hidden="true">{open ? '▾' : '▸'}</span>
       </button>
       {open && (
         <>
           <p className="status-note">
-            ზომვები მხოლოდ საჩვენებლადაა და არა მართავს სხვა ტელეფონებს. აცდენის შედარება თითოეული
-            მოწყობილობის საკუთარ დროზე ხდება.
+            {tr("თითოეული მოწყობილობა აცდენას თავის საათზე ზომავს. აქ მონაწილეების მონაცემების შედარება შეგიძლია.")}
           </p>
           <div className="sync-table" role="table">
             <div className="sync-head" role="row">
-              <span role="columnheader">მონაწილე</span>
-              <span role="columnheader">მდგომარეობა</span>
-              <span role="columnheader">პოზიცია</span>
-              <span role="columnheader">შეფასებული აცდენა</span>
-              <span role="columnheader">დარჩენილი აცდენა</span>
-              <span role="columnheader">საათი</span>
-              <span role="columnheader">გამომავალი</span>
+              <span role="columnheader">{tr("მონაწილე")}</span>
+              <span role="columnheader">{tr("მდგომარეობა")}</span>
+              <span role="columnheader">{tr("პოზიცია")}</span>
+              <span role="columnheader">{tr("შეფასებული აცდენა")}</span>
+              <span role="columnheader">{tr("დარჩენილი აცდენა")}</span>
+              <span role="columnheader">{tr("საათი")}</span>
+              <span role="columnheader">{tr("გამომავალი")}</span>
             </div>
             {rows.map(({ member, stored, payload, err, residual }) => (
               <div key={member.participantId} className="sync-row" role="row">
                 <span role="cell">
-                  {member.role === 'host' ? 'მასპინძელი' : 'სტუმარი'} ({member.participantId.slice(0, 4)})
+                  {member.role === 'host' ? tr("მასპინძელი") : tr("სტუმარი")} ({member.participantId.slice(0, 4)})
                 </span>
                 <span role="cell">
-                  {ageSeconds(stored) !== null && ageSeconds(stored)! > 8 ? 'მოძველებული' : !payload
-                    ? 'კავშირს ელოდება'
+                  {ageSeconds(stored) !== null && ageSeconds(stored)! > 8 ? tr("მოძველებული") : !payload
+                    ? tr("კავშირს ელოდება")
                   : payload.waitFor && !payload.startReady
-                      ? waitLabels[payload.waitFor]
-                      : (stateLabels[payload.state] ?? payload.state)}
+                      ? tr(waitLabels[payload.waitFor])
+                      : (tr(stateLabels[payload.state] ?? payload.state))}
                 </span>
                 <span role="cell">
                   {payload?.mediaSec === null || payload?.mediaSec === undefined
                     ? '—'
-                    : payload.mediaSec.toFixed(1) + ' წმ'}
+                    : payload.mediaSec.toFixed(1) + tr(" წმ")}
                 </span>
                 <span role="cell">{ageSeconds(stored) !== null && ageSeconds(stored)! <= 8 ? msText(err) : '-'}</span>
                 <span role="cell">{ageSeconds(stored) !== null && ageSeconds(stored)! <= 8 ? msText(residual) : '-'}</span>
-                <span role="cell">{payload?.clockFresh ? 'ახალი' : 'მოძველებული'}</span>
+                <span role="cell">{payload?.clockFresh ? tr("ახალი") : tr("მოძველებული")}</span>
                 <span role="cell">
-                  {payload ? timingLabels[payload.timingMethod] : '—'}
+                  {payload ? tr(timingLabels[payload.timingMethod]) : '—'}
                   {payload && ` · ${(payload.playbackRate * 100).toFixed(2)}%`}
                   {ageSeconds(stored) !== null && ` · ${ageSeconds(stored)!.toFixed(1)} წმ`}
                   {payload && payload.manualOffsetMs !== 0 && ` · გასწ. ${msText(payload.manualOffsetMs)}`}
@@ -139,11 +139,11 @@ export default function HostSyncPanel({ room, roster, samples, nowMs }: Props) {
               </div>
             ))}
           </div>
-          <p className="status-note">შეფასებული სხვაობის 95-ე პროცენტილი: {msText(p95)} · შესაფერისი {measurements.errors.length} / {measurements.total} შემოწმებიდან</p>
-          <button type="button" className="btn btn-secondary" onClick={() => setMeasurements({ total: 0, errors: [] })}>გაზომვის განულება</button>
+          <p className="status-note">{tr("შეფასებული სხვაობის 95-ე პროცენტილი:")} {msText(p95)} {tr("· შესაფერისი")} {measurements.errors.length} / {measurements.total} {tr("შემოწმებიდან")}</p>
+          <button type="button" className="btn btn-secondary" onClick={() => setMeasurements({ total: 0, errors: [] })}>{tr("გაზომვის განულება")}</button>
           {pairs && (
             <p className="status-note">
-              ორ მოწყობილობას შორის სხვაობა ({pairs.quality}): {msText(pairs.deltaMs)}
+              {tr("ორ მოწყობილობას შორის სხვაობა (")}{pairs.quality}): {msText(pairs.deltaMs)}
             </p>
           )}
         </>

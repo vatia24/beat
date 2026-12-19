@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process'
-import { resolve, delimiter } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { streamLog } from './stream-log.mjs'
 import { pipeline } from 'node:stream/promises'
@@ -45,41 +44,6 @@ export function httpsPcm(url, localInput) {
 const segmentBytes = 24000 * 4
 const ahead = 56
 const retain = 12
-
-export function youtubePcm(videoId) {
-  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) throw new Error('Invalid video')
-  const log = streamLog()
-  log.event('start')
-  const options = { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
-  const nativeRender = process.env.RENDER === 'true' && !process.env.BEATROOM_DOCKER
-  const env = nativeRender ? {
-    ...process.env,
-    PYTHONPATH: resolve('.media/python'),
-    PATH: resolve('.media/node_modules/.bin') + delimiter + process.env.PATH,
-  } : process.env
-  const source = spawn(process.env.STREAM_PYTHON || (nativeRender ? 'python3' : 'python'), [
-    '-m', 'yt_dlp', '--ignore-config', '--no-cache-dir', '--no-playlist', '--no-progress',
-    '--socket-timeout', '10', '--retries', '1', '--extractor-retries', '1',
-    '--match-filters', '!is_live', '-f', 'bestaudio', '-o', '-',
-    'https://www.youtube.com/watch?v=' + videoId
-  ], { ...options, env })
-  const decoder = decode(log)
-  log.observe('yt-dlp', source)
-  source.stdout.on('data', chunk => log.bytes('sourceBytes', chunk.length))
-  function stop() {
-    for (const child of [decoder, source]) {
-      if (child.pid && child.exitCode === null && child.signalCode === null && !child.killed) child.kill('SIGKILL')
-    }
-  }
-  const exits = [source, decoder].map(child => new Promise(resolve => {
-    child.on('error', () => { stop(); resolve(false) })
-    child.on('close', code => { if (code !== 0) stop(); resolve(code === 0) })
-  }))
-  decoder.stdin.on('error', err => { log.event('decoder_stdin', { code: err.code }); stop() })
-  source.stdout.on('error', err => { log.event('source_stdout', { code: err.code }); stop() })
-  source.stdout.pipe(decoder.stdin)
-  return { pcm: decoder.stdout, log, stop, completed: Promise.all(exits).then(values => values.every(Boolean)) }
-}
 
 export function startStream(worker, position) {
   const cache = new Map()

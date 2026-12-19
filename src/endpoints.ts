@@ -20,20 +20,6 @@ export function youtubeSearchUrl(query: string): string {
   return url.href
 }
 
-export function musicUrl(q: string, id?: string, page=1) {
-  const url = new URL('/api/music', roomServerOrigin())
-  url.searchParams.set(id ? 'id' : 'q', id || q)
-  if(page>1) url.searchParams.set('page',String(page))
-  return url.href
-}
-
-export function catalogUrl(query = '', youtubeId = ''): string {
-  const url = new URL('/api/catalog', roomServerOrigin())
-  if (query) url.searchParams.set('q', query)
-  if (youtubeId) url.searchParams.set('youtubeId', youtubeId)
-  return url.href
-}
-
 export function mediaFileUrl(roomId: string, fileId?: string): string {
   const resource = '/api/rooms/' + encodeURIComponent(roomId) + '/audio'
   return new URL(fileId ? resource + '/' + encodeURIComponent(fileId) : resource, roomServerOrigin()).href

@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build",
-    "postbuild": "node tools/render-media.mjs",
     "start": "node server/index.mjs",
     "test": "node --test"
   },
@@ -14,7 +13,8 @@
   },
   "dependencies": {
     "@fontsource-variable/noto-sans-georgian": "^5.2.0",
-    "@fontsource/barlow-condensed": "^5.2.0",
+    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "lucide-react": "^1.94.0",
     "opus-decoder": "0.7.12",
     "opusscript": "0.1.1",
     "qrcode": "^1.5.4",

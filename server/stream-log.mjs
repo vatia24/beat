@@ -1,19 +1,10 @@
 import { randomUUID } from 'node:crypto'
 
 export function classify(text) {
-  if (/not a bot|not a robot|confirm you're human/i.test(text)) return 'youtube_bot_check'
-  if (/no module named .*yt_dlp/i.test(text)) return 'missing_yt_dlp'
   if (/HTTP (?:Error |error )?(\d{3})/i.test(text)) return 'http_' + text.match(/HTTP (?:Error )?(\d{3})/i)[1]
-  if (/private video/i.test(text)) return 'private_video'
-  if (/age.restricted|confirm your age/i.test(text)) return 'age_restricted'
-  if (/not available in your country|geo.restricted/i.test(text)) return 'region_restricted'
-  if (/video unavailable|video is unavailable/i.test(text)) return 'video_unavailable'
-  if (/requested format is not available|no video formats/i.test(text)) return 'format_unavailable'
   if (/certificate.verify.failed/i.test(text)) return 'tls_failure'
   if (/timed out|timeout/i.test(text)) return 'network_timeout'
   if (/temporary failure in name resolution|getaddrinfo/i.test(text)) return 'dns_failure'
-  if (/no supported javascript runtime/i.test(text)) return 'missing_js_runtime'
-  if (/challenge solving failed|error solving .*challenge/i.test(text)) return 'js_challenge'
   if (/invalid data found/i.test(text)) return 'invalid_input'
   return null
 }

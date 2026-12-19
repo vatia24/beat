@@ -1,3 +1,4 @@
+import { tr } from './locale'
 import { roomAudio, audioUnlocked } from './roomAudio'
 import { useEffect, useRef, useState } from 'react'
 import { mediaFileUrl } from './endpoints'
@@ -5,11 +6,9 @@ import type { Telemetry } from './Diagnostics'
 import type { PlaybackSamplePayload } from './sync-diagnostics'
 import type { RoomSnapshot } from './protocol'
 import { DriftController, OutputClock, startPoint } from './file-clock'
-import { decodeSegment } from './opus'
+
 
 interface Props {
-  previousId?: string
-  boundary: {current:{id:string;until:number}|null}
   onPlaybackSample: (sample: PlaybackSamplePayload) => void
   room: RoomSnapshot
   serverNow: () => number | null
@@ -27,6 +26,7 @@ interface Clip {
 }
 
 async function decode(bytes: ArrayBuffer) {
+  const { decodeSegment } = await import('./opus')
   const channels = await decodeSegment(bytes)
   const audio = new AudioBuffer({ numberOfChannels: 2, length: channels[0].length, sampleRate: 48000 })
   channels.forEach((data, ch) => audio.getChannelData(ch).set(data))
@@ -78,7 +78,7 @@ export default function StreamPlayer(props: Props) {
     let estimatedOutputAt: number | null = null
 
     function stop() {
-      if (latest.current.boundary.current?.id===id) latest.current.boundary.current=null
+
       for (const clip of clips) {
         clip.node.stop()
         clip.node.disconnect()
@@ -108,7 +108,7 @@ export default function StreamPlayer(props: Props) {
             failed = true
             const details = info.diagnostics
             if (details) {
-              const reason = details.processes.https?.error ?? details.processes['yt-dlp']?.error ?? details.processes.ffmpeg?.error ?? details.failure
+              const reason = details.processes.https?.error ?? details.processes.ffmpeg?.error ?? details.failure
               setFailure(reason + ' · ' + details.trace)
             }
           }
@@ -207,18 +207,12 @@ export default function StreamPlayer(props: Props) {
       }
       const enough = seconds >= (recovery === null ? 5 : 2) || (end >= duration && seconds > 0)
       const canPlay = enabled && !document.hidden && !failed && server !== null && (enough || !!clips.length)
-      if (!latest.current.previousId && ready !== canPlay) {
+      if (ready !== canPlay) {
         ready = canPlay
         onReadyChange(id, ready)
       }
       function report(state: string, value: number | null = null) {
         if (lastState === state && now - lastReport < 240) return
-        if (latest.current.previousId) {
-          lastState = state
-          lastReport = now
-          setView({ state, seconds, enabled, goal })
-          return
-        }
         if (state !== lastState || now - lastShared >= 1000) {
           lastShared = now
           latest.current.onPlaybackSample({
@@ -251,14 +245,7 @@ export default function StreamPlayer(props: Props) {
       if (!clips.length) {
         if (server === null) return report('WAITING')
         if (!enough) return report(recovery !== null || now - lastResponse > 10000 ? 'RETRYING' : 'BUFFERING')
-        const {previousId,boundary} = latest.current
-        const tail = boundary.current
-        // Use the final rate-adjusted node end on this exact output timeline.
-        // If the old stream stalled, fall back to the shared session anchor.
-        const joinAt = previousId && tail?.id === previousId && tail.until > context.currentTime &&
-          Math.abs(tail.until-output-(room.anchorServerMs-server)/1000)<0.12 ? tail.until : null
-        if (previousId && !joinAt && room.anchorServerMs-server>300) return report('READY')
-        const start = joinAt ? {when:joinAt,offset:0} : recovery === null
+        const start = recovery === null
           ? startPoint(room.anchorServerMs, room.anchorMediaSec, server, output, context.currentTime)
           : startPoint(room.anchorServerMs + (recovery - room.anchorMediaSec) * 1000, recovery, server, output, context.currentTime)
         if (recovery !== null) {
@@ -294,7 +281,7 @@ export default function StreamPlayer(props: Props) {
         clips.push({ node, when, until, offset, rate })
         when = until
         offset = ++nextIndex / 2
-        if (offset >= duration) latest.current.boundary.current = {id,until}
+
       }
       if (position === null) return report('SCHEDULED')
       report('PLAYING', position)
@@ -341,22 +328,18 @@ export default function StreamPlayer(props: Props) {
   }, [url, id])
   useEffect(() => { actions.current?.tick() }, [props.room.version, props.connected])
 
-  if (props.previousId) return <div className="status-note next-buffer" role="status">
-    შემდეგი · {props.room.file?.name} · {view.state==='ERROR' ? 'ვერ ჩაიტვირთა' :
-      ['READY','SCHEDULED','PLAYING'].includes(view.state) ? 'მზადაა' : 'იტვირთება'} ({view.seconds.toFixed(1)} წმ)
-  </div>
   return <section className="panel player-panel">
-    <h2 className="panel-title">{props.room.file?.direct ? 'HTTPS' : 'YouTube'} · აუდიოსტრიმი</h2>
-    <p className="status-note">Opus · ბუფერშია {view.seconds.toFixed(1)} წმ · {props.room.playing ? 'სამიზნე ' + view.goal + ' წმ' : 'სტარტისთვის საჭიროა 5 წმ'}</p>
+    <h2 className="panel-title">{tr("აუდიობმული")}</h2>
+    <p className="status-note">{tr("Opus · ბუფერშია")} {view.seconds.toFixed(1)} {tr("წმ ·")} {props.room.playing ? tr("სამიზნე ") + view.goal + tr(" წმ") : tr("სტარტისთვის საჭიროა 5 წმ")}</p>
     <progress style={{ width: '100%', accentColor: '#20734c' }} max={5} value={Math.min(view.seconds, 5)} />
-    {view.state === 'ERROR' ? <p role="alert" className="error">სტრიმი შეწყდა. {failure && <code>{failure}</code>} მასპინძელმა გადაამოწმოს ბმული ან აირჩიოს სხვა ტრეკი.</p> :
+    {view.state === 'ERROR' ? <p role="alert" className="error">{tr("სტრიმი შეწყდა.")} {failure && <code>{failure}</code>} {tr("მასპინძელმა გადაამოწმოს ბმული ან აირჩიოს სხვა ტრეკი.")}</p> :
       <div className="player-controls">
-        {!view.enabled && <button className="btn btn-primary" onClick={() => actions.current?.enable()}>ხმის ჩართვა ამ ტელეფონზე</button>}
+        {!view.enabled && <button className="btn btn-primary" onClick={() => actions.current?.enable()}>{tr("ხმის ჩართვა ამ ტელეფონზე")}</button>}
         <button className="btn btn-secondary" disabled={!props.room.playing || !props.connected}
-          onClick={() => actions.current?.reset()}>ხელახლა სინქრონიზაცია</button>
+          onClick={() => actions.current?.reset()}>{tr("ხელახლა სინქრონიზაცია")}</button>
       </div>}
-    <p className="status-note" role="status">{view.state === 'READY' ? 'მზადაა საერთო სტარტისთვის' :
-      view.state === 'PLAYING' ? 'უკრავს ამ ტელეფონზე' : view.state === 'SCHEDULED' ? 'სტარტი დანიშნულია' :
-      view.state === 'RETRYING' ? 'კავშირი შეფერხდა. ხელახლა ვცდილობთ…' : ''}</p>
+    <p className="status-note" role="status">{view.state === 'READY' ? tr("მზადაა საერთო სტარტისთვის") :
+      view.state === 'PLAYING' ? tr("უკრავს ამ ტელეფონზე") : view.state === 'SCHEDULED' ? tr("სტარტი დანიშნულია") :
+      view.state === 'RETRYING' ? tr("კავშირი შეფერხდა. ხელახლა ვცდილობთ…") : ''}</p>
   </section>
 }

@@ -5,9 +5,6 @@ import { PassThrough } from 'node:stream';
 import { audioUrl, publicAddress } from '../server/https-audio.mjs';
 import test from 'node:test';
 import { WebSocket } from 'ws';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { createBeatroomServer } from '../server/index.mjs';
 
 const frontend = 'https://beatroom.example';
@@ -40,7 +37,7 @@ test('HTTPS audio accepts public origins only and validates resolved IPv4', () =
 
 test('direct link is host-only and never included in shared state', async t => {
   const pcm = new PassThrough();
-  const { room } = await setup(t, { streamProvider: null, directProvider(url) {
+  const { room } = await setup(t, { directProvider(url) {
     assert.equal(url.search, '?key=private');
     return { pcm, completed: Promise.resolve(true), stop() { pcm.destroy(); } };
   } });
@@ -57,35 +54,6 @@ test('direct link is host-only and never included in shared state', async t => {
   const state = (await guest.take('state')).room;
   assert.equal(state.file.direct, true);
   assert.doesNotMatch(JSON.stringify(state), /private|example.org/);
-});
-
-test('catalog persists across room server restarts and selected audio uses file player', { timeout: 8000 }, async t => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'beatroom-catalog-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  await writeFile(path.join(directory, 'Song.wav'), wav);
-  await writeFile(path.join(directory, 'manifest.json'), JSON.stringify([
-    { id: 'song-1', file: 'Song.wav', title: 'Sample Song', rights: 'Provided by catalog operator', youtubeId: 'abcdefghijk' },
-  ]));
-  const { room, server } = await setup(t, { catalogDirectory: directory });
-  const { url, join } = await room();
-  const base = 'http://127.0.0.1:' + server.address().port;
-  const catalog = await fetch(base + '/api/catalog?youtubeId=abcdefghijk', { headers: { Origin: frontend } });
-  assert.equal(catalog.status, 200);
-  assert.equal((await catalog.json()).results[0].id, 'song-1');
-  const host = await join(true);
-  host.send({ type: 'command', action: 'catalog', catalogId: 'song-1', version: 0, requestId: 'catalog-selection' });
-  const selected = (await host.next('state')).room;
-  assert.equal(selected.file.id, 'song-1');
-  assert.equal(selected.videoId, null);
-  const sound = await fetch(url + '/song-1', { headers: { Origin: frontend } });
-  assert.equal(sound.status, 200);
-  assert.deepEqual(Buffer.from(await sound.arrayBuffer()), wav);
-  const another = createBeatroomServer({ catalogDirectory: directory });
-  t.after(() => another.close().catch(() => {}));
-  another.server.listen(0, '127.0.0.1');
-  await once(another.server, 'listening');
-  const repeated = await fetch('http://127.0.0.1:' + another.server.address().port + '/api/catalog?q=sample');
-  assert.equal((await repeated.json()).results[0].id, 'song-1');
 });
 
 test('stale readiness cannot start everyone and an old end cannot stop a new session', { timeout: 8000 }, async t => {
@@ -119,7 +87,7 @@ test('progressive stream shares one worker, preserves split frames and invalidat
   const pcm = new PassThrough();
   let calls = 0;
   let stopped = false;
-  const { room } = await setup(t, { streamProvider: () => {
+  const { room } = await setup(t, { directProvider: () => {
     calls++;
     return { pcm, completed: Promise.resolve(true), stop() { stopped = true; pcm.destroy(); } };
   } });
@@ -127,7 +95,7 @@ test('progressive stream shares one worker, preserves split frames and invalidat
   const host = await join(true);
   const guest = await join();
   await host.take('presence');
-  const command = { type: 'command', action: 'stream', videoId: 'bqcPx0KRsRM', version: 0, requestId: 's' };
+  const command = { type: 'command', action: 'https', audioUrl: 'https://example.org/a.mp3', version: 0, requestId: 's' };
   guest.send(command);
   assert.equal((await guest.take('error')).code, 'forbidden');
   host.send(command);
@@ -164,7 +132,7 @@ test('progressive stream shares one worker, preserves split frames and invalidat
   assert.equal((await (await get('manifest')).json()).endFrame, 240001);
   assert.equal((await (await get(10)).arrayBuffer()).byteLength, 4);
   assert.equal((await get(11)).status, 416);
-  host.send({ ...command, version: 1, action: 'track', requestId: 'replace' });
+  host.send({ ...command, version: 1, action: 'track', videoId: 'bqcPx0KRsRM', requestId: 'replace' });
   await host.take('state');
   assert.equal(stopped, true);
   assert.equal((await get(1)).status, 404);
@@ -370,85 +338,35 @@ test('streams distinguish cooldown, capacity, vacant rooms and paused release', 
   assert.equal((await d.take('state', 'error')).type, 'state');
 });
 
-test('only host edits the shared queue and selecting a track consumes one entry', {timeout:6000}, async t=>{
-  const {room}=await setup(t,{directProvider(){
-    const pcm=new PassThrough();
-    return {pcm,completed:Promise.resolve(true),stop(){pcm.destroy();}};
-  }});
-  const {join}=await room();
-  const a=await join(true), b=await join();
-  const song={id:'sample:215753',title:'House in My Head',artist:'Josh Woodward'};
-  const add={type:'queue',op:'add',tracks:[song,song]};
-  b.send(add);
-  assert.equal((await b.take('error')).code,'forbidden');
-  a.send(add);
-  const list=(await b.take('queue')).queue;
-  assert.equal(list.length,2);
-  const late=await join();
-  assert.deepEqual(late.welcome.queue,list);
-  a.send({type:'queue',op:'up',key:list[1].key});
-  assert.equal((await b.take('queue')).queue[0].key,list[1].key);
-  a.send({type:'command',action:'https',musicId:song.id,queueKey:list[1].key,version:0,requestId:'play'});
-  assert.deepEqual((await b.take('queue')).queue,[list[0]]);
-  const state=(await b.take('state')).room;
-  assert.equal(state.version,1);
-  assert.equal(state.file.music.title,song.title);
-  assert.equal(state.file.music.url,undefined);
-  a.send({type:'queue',op:'remove',key:list[0].key});
-  assert.deepEqual((await b.take('queue')).queue,[]);
-});
+test('retired sources cannot start workers or enter the YouTube queue', {timeout:6000}, async t=>{
+  const {room,server}=await setup(t)
+  const host=await (await room()).join(true)
+  for(const action of ['stream','catalog']){
+    host.send({type:'command',action,videoId:'bqcPx0KRsRM',requestId:action,version:0})
+    assert.equal((await host.take('error','state')).code,'invalid_command')
+  }
+  for(const route of ['/api/music','/api/catalog']){
+    const response=await fetch('http://127.0.0.1:'+server.address().port+route)
+    assert.equal(response.status,404)
+  }
+  host.send({type:'queue',op:'add',tracks:[{title:'Old',artist:'Band',id:'sample:123'}]})
+  assert.equal((await host.take('error','queue')).code,'bad_queue')
+})
 
-test('preloads one stream, cancels on pause and queue edits, promotes on the exact frame boundary', {timeout:8000}, async t=>{
-  let time=1000;
-  const streams=[];
-  const {room}=await setup(t,{now:()=>time,startLeadMs:100,directProvider(){
-    const pcm=new PassThrough();
-    const worker={pcm,completed:Promise.resolve(true),stop(){this.stopped=true;pcm.destroy();}};
-    streams.push(worker);
-    pcm.end(Buffer.alloc(4*(48000*8+8367)));
-    return worker;
-  }});
-  const {join,url}=await room();
-  const h=await join(true);
-  const g=await join();
-  h.send({type:'command',action:'https',requestId:'load',version:0,musicId:'sample:215753'});
-  const file=(await h.take('state')).room.file;
-  const ready=async()=>{
-    for (const c of [h,g]) c.send({type:'fileReady',fileId:file.id,ready:true});
-    while ((await h.take('readiness')).ready!==2) {}
-  };
-  await ready();
-  const add={type:'queue',op:'add',tracks:[{id:'sample:1212705',title:'Second',artist:'Artist'}]};
-  h.send(add);
-  h.send({type:'command',action:'play',requestId:'go',version:1});
-  const start=(await h.take('state')).room;
-  const first=(await h.take('state')).room.upcoming;
-  assert.equal(first.anchorServerMs,start.anchorServerMs+(8+8367/48000)*1000);
-  assert.equal(first.version,3);
-  assert.ok((await (await fetch(url+'/'+first.file.id+'/manifest?codec=opus')).json()).next>0);
-  h.send({type:'command',action:'pause',requestId:'pause',version:2});
-  let paused;
-  do { paused=(await h.take('state')).room; } while (paused.version<3);
-  assert.equal(paused.upcoming,undefined);
-  assert.equal(streams[1].stopped,true);
-  assert.equal((await fetch(url+'/'+first.file.id+'/manifest')).status,404);
-  time+=2000;
-  h.send({type:'command',action:'play',requestId:'resume',version:3});
-  await h.take('state');
-  const second=(await h.take('state')).room.upcoming;
-  assert.notEqual(first.file.id,second.file.id);
-  h.send({type:'queue',op:'clear'});
-  assert.equal((await h.take('state')).room.upcoming,undefined);
-  assert.equal(streams[2].stopped,true);
-  time+=1500;
-  h.send(add);
-  const next=(await h.take('state')).room.upcoming;
-  const late=await join();
-  assert.equal(late.welcome.room.upcoming.file.id,next.file.id);
-  time=next.anchorServerMs+200;
-  const promoted=(await h.take('state')).room;
-  assert.deepEqual(promoted,next);
-  assert.equal(streams[0].stopped,true);
-  assert.equal(streams[3].stopped,undefined);
-  assert.deepEqual((await late.take('queue')).queue,[]);
-});
+test('host queues YouTube videos and both clients receive the same scheduled start', {timeout:6000}, async t=>{
+  const {room}=await setup(t)
+  const {join}=await room()
+  const host=await join(true), guest=await join()
+  const tracks=['bqcPx0KRsRM','Qr0-7Ds79zo'].map(id=>({title:'Title',artist:'Artist',id:'yt:'+id}))
+  guest.send({type:'queue',op:'add',tracks})
+  assert.equal((await guest.take('error')).code,'forbidden')
+  host.send({type:'queue',op:'add',tracks})
+  const {queue}=await host.take('queue')
+  assert.deepEqual((await guest.take('queue')).queue,queue)
+  host.send({type:'command',action:'youtubePlay',videoId:queue[0].id.slice(3),queueKey:queue[0].key,requestId:'play',version:0})
+  assert.deepEqual((await guest.take('queue')).queue,queue.slice(1))
+  const state=(await host.take('state')).room
+  assert.equal(state.playing,true)
+  assert.equal(state.videoId,'bqcPx0KRsRM')
+  assert.deepEqual((await guest.take('state')).room,state)
+})

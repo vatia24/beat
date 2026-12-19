@@ -1,4 +1,5 @@
 import { tr, noticeText } from './locale'
+import { Minimize2, Maximize2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RoomSnapshot } from "./protocol";
 import { loadYouTubeApi, type YouTubePlayer } from "./youtube-api";
@@ -58,6 +59,7 @@ function readTrim() {
 }
 
 function ActivePlayer(props: PanelProps & {
+  heading: React.ReactNode;
   videoId: string;
   optedIn: boolean;
   optIn: () => void;
@@ -746,8 +748,12 @@ function ActivePlayer(props: PanelProps & {
   const fresh = props.connected && props.room.playing && g && g.version === props.room.version &&
     now !== null && now - g.at <= 2000;
   return <>
+    <div className="video-dock">
+      {props.heading}
+      <div className="player-stage" ref={stage} />
+    </div>
+    <div className="video-settings">
     {blocked && <p className="status-note" role="alert">{tr("ვიდეო არ ჩაირთო. დააჭირე ▶ პირდაპირ YouTube-ის პლეერში.")}</p>}
-    <div className="player-stage" ref={stage} />
     <div className="player-controls">
       <label><input type="checkbox" checked={autoSync} onChange={e => { setAutoSync(e.target.checked); automatic.current.restart(); }} /> {tr("პოზიციის ავტომატური გასწორება · 1×")}</label>
       {!blocked && needsSound && <button className="btn btn-primary" onClick={()=>player.current?.unMute()}>{tr("ვიდეო უხმოა · ჩართე ხმა")}</button>}
@@ -807,6 +813,7 @@ function ActivePlayer(props: PanelProps & {
     {fresh && <p className="status-note">{tr("აქტიური პლეერები")} {g.count} {tr("· ჯგუფის მედიანა ოთახის საათთან")} {Math.round(g.median * 1000)} {tr("ms · ავტომატური გადახვევები")} {corrections.current}</p>}
     <p className="status-note">{tr("YouTube-ის სინქრონიზაცია მიახლოებითია.")}</p>
     </details>
+    </div>
   </>;
 }
 
@@ -819,12 +826,29 @@ export function YouTubePanel(props: PanelProps) {
     if (!room.videoId) emit.current({ position: null, state: "EMPTY" });
   }, [room.id, room.videoId]);
 
-  return <section className="panel player-panel" aria-label={tr("YouTube პლეერი")}>
-    <div className="panel-heading video-title"><span>YouTube</span><h2 className="panel-title">{room.videoTitle?.replace(/^YouTube · /,"") || tr("ოთახის პლეერი")}</h2></div>
+  const [small, setSmall] = useState(() => {
+    try { return localStorage.getItem("beatroom.compact") === "1"; }
+    catch { return false; }
+  });
+  const compact = !!room.videoId && small;
+  const heading = <div className="panel-heading video-title">
+    <span>YouTube</span>
+    <h2 className="panel-title">{room.videoTitle?.replace(/^YouTube · /,"") || tr("ოთახის პლეერი")}</h2>
+    {room.videoId && <button type="button" className="video-size" onClick={event => {
+      const dock = event.currentTarget.closest(".video-dock");
+      setSmall(!small);
+      try { localStorage.setItem("beatroom.compact", small ? "0" : "1"); } catch { /* Private mode */ }
+      if (small) requestAnimationFrame(() => dock?.scrollIntoView({block:"start"}));
+    }}>
+      {compact ? <Maximize2 size={16}/> : <Minimize2 size={16}/>}
+      {compact ? tr("გაშლა") : tr("შემცირება")}
+    </button>}
+  </div>;
+  return <section className={"panel player-panel" + (compact ? " compact-video" : "")} aria-label={tr("YouTube პლეერი")}>
     {room.videoId
-      ? <ActivePlayer key={room.id} {...props} videoId={room.videoId}
+      ? <ActivePlayer key={room.id} {...props} videoId={room.videoId} heading={heading}
           optedIn={armed} optIn={onArm} />
-      : <><div className="player-stage player-empty"><p>{props.role === "host"
+      : <>{heading}<div className="player-stage player-empty"><p>{props.role === "host"
           ? tr("ვიდეოს დასამატებლად ჩასვი YouTube ბმული.")
           : tr("მასპინძელი ჯერ ვიდეოს არჩევს.")}</p></div>
           {props.role === "guest" && <div className="player-controls">

@@ -6,7 +6,8 @@
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "start": "node server/index.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "smoke": "node checks/room.mjs"
   },
   "engines": {
     "node": ">=20.11.0"
@@ -26,6 +27,7 @@
     "@types/qrcode": "^1.5.5",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "playwright-core": "^1.66.1",
     "typescript": "~5.9.3",
     "vite": "^6.4.1"
   }

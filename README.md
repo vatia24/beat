@@ -33,3 +33,7 @@ For a separate frontend, build it with VITE_ROOM_SERVER_ORIGIN set to the API or
 2. Search, add a video to a playlist and queue another track. Select the first video. Enable sound on the guest and start together. Confirm the queue advances and both clients receive the next video.
 3. Check upload and HTTPS independently. Enable sound on both clients, wait for readiness and use the group start button.
 4. Review RTT and estimated player offsets in diagnostics. These are software readings, not acoustic measurements. Listen for doubled percussion and check recovery after interruption. Keep both players visible.
+
+## Release checks
+
+See [the launch checklist](RELEASE.md). After building, run `npm run smoke` with Google Chrome installed. The two-client test uses local WebSockets and a stubbed external iframe. For real playback, select a video, minimize from the player heading, search while playing and expand. The inline player stays visible while scrolling on tall screens. Each browser remembers its own size preference.

@@ -481,6 +481,9 @@ dd {
 }
 .player-frame {
   height: 100%;
+  aspect-ratio: auto;
+  min-width: 0;
+  max-width: 100%;
 }
 .video-title {
   margin-bottom: 14px;
@@ -833,4 +836,70 @@ ol {
 
 .player-panel {
   scroll-margin: 12px;
+}
+
+.video-title .panel-title { min-width: 0; }
+.video-size {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--accent);
+  font-size: .83rem;
+}
+.video-size:hover { background: #383840; }
+.video-dock { scroll-margin-top: 8px; }
+.compact-video { display: contents; }
+.compact-video .video-dock,
+.compact-video .video-settings {
+  order: -4;
+  border-radius: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.compact-video .video-settings { padding: 0 14px 14px; }
+.compact-video .video-dock {
+  padding: 4px 8px 8px;
+  box-shadow: 0 8px 20px #0004;
+}
+.compact-video .video-title { margin-bottom: 4px; }
+.compact-video .panel-title {
+  font-size: .88rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.compact-video .player-stage {
+  width: 100%;
+  aspect-ratio: auto;
+  max-width: 356px;
+  margin-inline: auto;
+  height: 200px;
+}
+.room-left:has(.find-next) .compact-video .video-settings { order: -1; }
+@media (max-width: 490px) {
+  .video-title:has(.video-size) span { display: none; }
+  .video-title:has(.video-size) .panel-title { font-size: .92rem; }
+}
+/* Keep space for the search field, even when the keyboard opens. */
+@media (min-height: 580px) {
+  .compact-video .video-dock {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+  html:has(.compact-video) { scroll-padding-top: 270px; }
+  .room-left:has(.compact-video) { align-self: stretch; }
+}
+@media (max-width: 780px) and (min-height: 580px) {
+  .room-grid:has(.compact-video) { display: flex; flex-direction: column; align-items: stretch; }
+  .room-left:has(.compact-video) { display: contents; }
 }

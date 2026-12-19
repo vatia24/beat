@@ -521,7 +521,7 @@ function Room({ id }: { id: string }) {
   // Move to the new player after an explicit selection, never on a queue edit.
   useEffect(() => {
     if (isHost && room && selection.current?.version === room.version && (room.videoId || room.file)) {
-      document.querySelector('.player-panel')?.scrollIntoView({ block: 'start' })
+      document.querySelector(room.videoId ? '.video-dock' : '.player-panel')?.scrollIntoView({ block: 'start' })
     }
   }, [isHost, room?.version])
   const sourceTab = source ?? (room?.file?.stream ? 'https' : room?.file ? 'file' : 'youtube')

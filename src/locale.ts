@@ -414,6 +414,8 @@ const english: Record<string, string> = {
   'ms · ავტომატური გადახვევები': 'ms · automatic seeks',
   'YouTube-ის სინქრონიზაცია მიახლოებითია.': 'YouTube sync is approximate.',
   'YouTube პლეერი': 'YouTube player',
+  'შემცირება': 'Minimize',
+  'გაშლა': 'Expand',
   'ოთახის პლეერი': 'Room player',
   'ვიდეოს დასამატებლად ჩასვი YouTube ბმული.': 'Paste a YouTube link to add a video.',
   'მასპინძელი ჯერ ვიდეოს არჩევს.': 'The host is choosing a video.',

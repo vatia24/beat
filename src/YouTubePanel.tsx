@@ -3,7 +3,7 @@ import { Minimize2, Maximize2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RoomSnapshot } from "./protocol";
 import { loadYouTubeApi, type YouTubePlayer } from "./youtube-api";
-import { enableOutputEstimate, outputDelayMs } from "./roomAudio";
+import { enableOutputEstimate, outputDelayMs, latencySource, watchOutput } from "./roomAudio";
 import { YouTubeTiming, OutputEstimate } from "./youtube-timing";
 import { YouTubeResync } from "./youtube-resync";
 import { ScheduledSeek } from "./youtube-rendezvous";
@@ -20,6 +20,7 @@ interface PanelProps {
   armed: boolean;
   onArm: () => void;
   group: import('./useRoom').YoutubeGroup | null;
+  joinHint: ReturnType<typeof import('./useRoom').useRoom>['joinHint'];
   startShift: ReturnType<typeof import('./useRoom').useRoom>['startShift'];
   reportYoutube: ReturnType<typeof import('./useRoom').useRoom>['reportYoutube'];
   room: RoomSnapshot;
@@ -89,6 +90,8 @@ function ActivePlayer(props: PanelProps & {
   const awaitingNativePlay = useRef(false);
   const pending = useRef<number | undefined>(undefined);
   const [useOutput, setUseOutput] = useState(true);
+  const joinUntil = useRef(0);
+  const routeSettles = useRef(0);
   const currentDelay = useRef<number | null>(null);
   const estimate = useRef(new OutputEstimate());
   const outputEnabled = useRef(true);
@@ -267,9 +270,16 @@ function ActivePlayer(props: PanelProps & {
       automatic.current.restart();
       playRequestedAt.current = performance.now();
       applied.current = room.version;
-      const offset = Math.max(0, room.anchorMediaSec + (trim.current - remaining)/1000);
+      joinUntil.current = performance.now() + 3000;
+      const hint = latest.current.joinHint.current;
+      const reference = autoSyncEnabled.current && hint?.version === room.version && now - hint.at <= 850
+        ? (hint.outputMs === currentDelay.current ? hint.reference : hint.unadjusted) : 0;
+      const offset = Math.max(0, room.anchorMediaSec + (trim.current - remaining)/1000 + reference);
+      const path = [-1,5].includes(p.getPlayerState()) ? "join" : "seek";
+      const destination = offset + timing.lead(path) / 1000;
+      timing.begin(path,room.version,performance.now(),destination);
       p.playVideo();
-      p.seekTo(offset + timing.lead("seek") / 1000, true);
+      p.seekTo(destination, true);
       setNotice(tr("უერთდები მიმდინარე სიმღერას…"));
       return;
     }
@@ -302,7 +312,7 @@ function ActivePlayer(props: PanelProps & {
     const kind = activated ? "tap" : prime.current?.phase === "ready" ? "warm" :
       room.anchorMediaSec > 0 ? "resume" : "start";
     const pre = latest.current.startShift.current;
-    const shift = pre?.version === room.version && pre.outputMs === currentDelay.current &&
+    const shift = pre?.version === room.version && now - pre.at <= 1200 && pre.outputMs === currentDelay.current &&
       outputEnabled.current && autoSyncEnabled.current ? pre.shiftMs : 0;
     const lead = timing.lead(kind) + trim.current + shift;
     if (remaining > lead) {
@@ -319,7 +329,7 @@ function ActivePlayer(props: PanelProps & {
     endPrime();
     playRequestedAt.current = performance.now();
     applied.current = room.version;
-    const target = room.anchorMediaSec + Math.max(0, trim.current - remaining) / 1000;
+    const target = room.anchorMediaSec + Math.max(0, trim.current + shift - remaining) / 1000;
     const state = p.getPlayerState();
     setNotice(tr("დაკვრა მოთხოვნილია. თუ ხმა არ ისმის, ვიდეოში დააჭირე ▶."));
     if (remaining > 0 || (prepared.current === room.version && lead - remaining < 200)) {
@@ -520,8 +530,9 @@ function ActivePlayer(props: PanelProps & {
       const now = serverNow();
       const local = performance.now();
       const startup = connected && room.playing && now !== null &&
-        (now - room.anchorServerMs < 6000 || local < seekSettles.current + 1400) && !document.hidden;
-      const fast = startup && now >= room.anchorServerMs - 500 && now - room.anchorServerMs < 1500;
+        (local < joinUntil.current || now - room.anchorServerMs < 6000 || local < seekSettles.current + 1400) && !document.hidden;
+      const fast = startup && (local < joinUntil.current - 1500 ||
+        (now >= room.anchorServerMs - 500 && now - room.anchorServerMs < 1500));
       const recent = latest.current.group;
       const catchUp = startup && recent?.version === room.version && recent.follow &&
         recent.deltaMs != null && Math.abs(recent.deltaMs) >= 75 && now - recent.at < 600;
@@ -553,8 +564,22 @@ function ActivePlayer(props: PanelProps & {
           Math.round(p.getVideoLoadedFraction() * 100) + "%";
       }
       const delay = estimate.current.read(!document.hidden && outputEnabled.current ? outputDelayMs() : null);
-      currentDelay.current = delay;
-      setOutputMs(delay);
+      if (delay !== currentDelay.current) {
+        // During a route change do not issue a seek toward zero and then back.
+        routeSettles.current = local + (delay == null ? 1550 : 300);
+        automatic.current.restart();
+        stableSince.current = null;
+        currentDelay.current = delay;
+        setOutputMs(delay);
+      }
+      const reacquiring = delay == null && local < routeSettles.current;
+      if (reacquiring) return;
+      if (connected && room.playing && now != null && now >= room.anchorServerMs &&
+          latest.current.role === "guest" && !latest.current.optedIn && ready.current &&
+          !document.hidden && local - lastPrepare.current >= 500 && autoSyncEnabled.current) {
+        lastPrepare.current = local;
+        latest.current.reportYoutube(room.version, latest.current.videoId, now, null, 0, 0, false, delay);
+      }
       if (startup && now < room.anchorServerMs && ready.current && !held.current &&
           (latest.current.optedIn || latest.current.role === "host") && local - lastPrepare.current >= 190) {
         lastPrepare.current = local;
@@ -584,7 +609,7 @@ function ActivePlayer(props: PanelProps & {
         start.consecutive = g.deltaMs != null && Math.abs(g.deltaMs) <= 15 ? start.consecutive + 1 : 0;
         if (start.consecutive >= 3) start.alignedMs = g.at - room.anchorServerMs;
       }
-      if (local < seekSettles.current) return;
+      if (local < seekSettles.current || local < routeSettles.current) return;
       if (manual.current || local < quietUntil.current || !autoSyncEnabled.current || !g?.follow ||
           g.version !== room.version || g.peerAt == null || now - g.peerAt > 1600) {
         stableSince.current = null;
@@ -634,6 +659,16 @@ function ActivePlayer(props: PanelProps & {
         setNotice(tr("გვერდზე დაბრუნების შემდეგ ოთახს ხელახლა შეუერთდი სინქრონიზაციის ღილაკით."));
       }
     }
+    function routeChanged() {
+      estimate.current.read(null);
+      currentDelay.current = null;
+      setOutputMs(null);
+      routeSettles.current = performance.now() + 1550;
+      latest.current.startShift.current = null;
+      latest.current.joinHint.current = null;
+      automatic.current.restart();
+    }
+    const unwatch = watchOutput(routeChanged);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       timing.cancel();
@@ -646,6 +681,7 @@ function ActivePlayer(props: PanelProps & {
       window.clearTimeout(watchdog);
       window.clearTimeout(poll);
       visible.disconnect();
+      unwatch();
       document.removeEventListener("visibilitychange", onVisibility);
       instance?.destroy();
       player.current = null;
@@ -775,16 +811,19 @@ function ActivePlayer(props: PanelProps & {
         outputEnabled.current = enabled;
         setUseOutput(enabled);
         estimate.current.read(null);
+        currentDelay.current = null;
+        latest.current.startShift.current = null;
         setOutputMs(null);
         if (enabled) enableOutputEstimate();
         automatic.current.restart();
         quietUntil.current = performance.now() + 2200;
       }} /> {tr("გამოსვლის დაყოვნების კომპენსაცია · საცდელი")}</label>
       {useOutput && <p>{outputMs == null ? tr("სტაბილური შეფასება ჯერ არ გვაქვს. მოქმედებს პლეერის სინქრონიზაცია.")
-        : tr("Web Audio-ს შეფასება ამ მოწყობილობაზე ") + outputMs + " ms" +
+        : tr("Web Audio-ს შეფასება ამ მოწყობილობაზე ") + outputMs + " ms (" + latencySource() + ")" +
           (fresh && g.outputShiftMs != null && g.peerAt != null && now - g.peerAt <= 1600
-            ? tr(" · სხვებთან სხვაობა ") + (g.outputShiftMs > 0 ? "+" : "") + g.outputShiftMs + " ms"
+            ? tr(" · შეფასებული კომპენსაცია ") + (g.outputShiftMs > 0 ? "+" : "") + g.outputShiftMs + " ms"
             : tr(" · სხვა შეფასებას ველოდებით."))}</p>}
+      {useOutput && outputMs != null && outputMs > 100 && <p>{tr("დიდი დაყოვნებაა. ავტომატური კომპენსაციის ზღვარია ±500 ms. ეს შეფასება დინამიკიდან გამოსულ ხმას არ ზომავს.")}</p>}
       <p>{tr("Web Audio-ს და YouTube-ის დაყოვნება შეიძლება განსხვავდებოდეს. თუ ექო გაძლიერდა, გამორთე და შეადარე.")}</p>
     </details>
     <details className="sync-details">

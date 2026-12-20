@@ -1,16 +1,16 @@
-type Kind = 'scheduled' | 'tap' | 'warm' | 'start' | 'resume' | 'seek'
+type Kind = 'join' | 'scheduled' | 'tap' | 'warm' | 'start' | 'resume' | 'seek'
 type Probe = {kind:Kind; version:number; time:number; requested:number; samples:number[]}
 const key = 'beatroom.yt.latency.v1'
 
 // Estimate the settled media offset from a command, not event dispatch latency.
 export class YouTubeTiming {
-  private history: Record<Kind, number[]> = { scheduled: [], tap: [], warm: [], start: [], resume: [], seek: [] }
+  private history: Record<Kind, number[]> = { join: [], scheduled: [], tap: [], warm: [], start: [], resume: [], seek: [] }
   private probe?: Probe
   constructor(){
     try {
       const saved = JSON.parse(localStorage.getItem(key) || '{}')
       if (Date.now() - saved.updated < 86400000) {
-        for (const kind of ['scheduled','tap','warm','start','resume','seek'] as const) {
+        for (const kind of ['join','scheduled','tap','warm','start','resume','seek'] as const) {
           const values = saved[kind]
           if (Array.isArray(values)) this.history[kind] = values.filter(v =>
             Number.isFinite(v) && v >= 0 && v <= (kind === 'seek' ? 350 : 950)).slice(-5)
@@ -19,8 +19,14 @@ export class YouTubeTiming {
     } catch { /* Private browsing may disable storage. */ }
   }
 
-  lead(kind: Kind) {
+  lead(kind: Kind): number {
     const a = [...this.history[kind]].sort((a,b)=>a-b)
+    // The initial seek on a cold, late-joining iframe includes network startup.
+    // Learn it independently from seeks within an already buffered player.
+    if (kind === 'join') {
+      if (!a.length) return Math.min(600, this.lead('start'))
+      return Math.max(90, Math.min(850, a[Math.floor(a.length / 2)]))
+    }
     if (kind === 'scheduled') {
       return a.length ? Math.max(30,Math.min(230,a[Math.floor(a.length/2)])) : 82
     }
@@ -74,7 +80,7 @@ export class OutputEstimate {
   private stable: number | null = null
 
   read(ms: number | null) {
-    if (ms == null || !Number.isFinite(ms) || ms < 1 || ms > 100) {
+    if (ms == null || !Number.isFinite(ms) || ms < 1 || ms > 1000) {
       this.readings = []
       return this.stable = null
     }
@@ -85,11 +91,13 @@ export class OutputEstimate {
       this.readings = []
     }
     this.readings.push(ms)
-    this.readings = this.readings.slice(-5)
-    if (this.readings.length < 5) return null
-    const a = [...this.readings].sort((a,b) => a-b)
-    if (a[4]-a[0] > 10) return this.stable = null
-    const center = Math.round((a[1]+a[2]+a[3])/3)
+    // Require a longer window for large estimates before advancing a player.
+    const count = this.readings.some(value => value > 100) ? 9 : 5
+    this.readings = this.readings.slice(-9)
+    if (this.readings.length < count) return null
+    const a = this.readings.slice(-count).sort((a,b) => a-b)
+    if (a[count-1]-a[0] > 12) return this.stable = null
+    const center = Math.round(a.slice(1,-1).reduce((sum,n)=>sum+n,0)/(count-2))
     if (this.stable == null || Math.abs(center-this.stable) > 8) this.stable = center
     return this.stable
   }

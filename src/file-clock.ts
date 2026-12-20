@@ -1,14 +1,57 @@
+// Keep optional playbackStats windows short so a new route never inherits
+// the session-long latency average of an old Bluetooth device.
+type Stats = {averageLatency:number; minimumLatency:number; maximumLatency:number; resetLatency():void}
+export class BrowserLatency {
+  private start = -Infinity
+  private previous: number | null = null
+  source: 'outputLatency' | 'playbackStats' | null = null
+  reset() {
+    this.start = -Infinity
+    this.previous = null
+    this.source = null
+  }
+  read(ctx: AudioContext, now: number): number | null {
+    try {
+      const direct = ctx.outputLatency
+      if (Number.isFinite(direct) && direct > 0 && direct <= 2) {
+        this.reset()
+        this.source = 'outputLatency'
+        return direct
+      }
+    } catch { /* Try the statistics API. */ }
+    try {
+      const stats = (ctx as AudioContext & {playbackStats?: Stats}).playbackStats
+      if (stats && typeof stats.resetLatency === 'function') {
+        const elapsed = now - this.start
+        if (elapsed >= 180 || elapsed < 0) {
+          const {averageLatency:avg,minimumLatency:min,maximumLatency:max} = stats
+          stats.resetLatency()
+          this.start = now
+          this.previous = elapsed >= 180 && elapsed <= 650 && min > 0 && min <= avg &&
+            avg <= max && max <= 2 && max - min <= 0.012 ? avg : null
+        }
+        this.source = this.previous == null ? null : 'playbackStats'
+        return this.previous
+      }
+    } catch { /* Missing data does not mean zero latency. */ }
+    this.reset()
+    return null
+  }
+}
+
 // Map the audio output stream clock back to the browser's monotonic clock.
 // A timestamp and a latency estimate are alternative mappings. Neither sees
 // unreported device DSP or the acoustic path from speaker to listener.
 export class OutputClock {
+  private latency = new BrowserLatency()
   private previous: AudioTimestamp | null = null
   private advancing = false
   usingTimestamp = false
   method: 'timestamp' | 'latency' | 'unavailable' = 'unavailable'
 
   read(ctx: AudioContext, nowMs: number): number {
-    const stamp = ctx.getOutputTimestamp?.()
+    let stamp: AudioTimestamp | undefined
+    try { stamp = ctx.getOutputTimestamp?.() } catch { /* use the latency fallback */ }
     if (stamp && typeof stamp.contextTime === 'number' && typeof stamp.performanceTime === 'number') {
       const age = nowMs - stamp.performanceTime
       const valid = stamp.contextTime > 0 && stamp.performanceTime > 0 && age >= -25 && age < 250
@@ -28,9 +71,10 @@ export class OutputClock {
       }
     }
     this.usingTimestamp = false
-    this.method = Number.isFinite(ctx.outputLatency) && ctx.outputLatency > 0 ? 'latency' : 'unavailable'
+    const delay = this.latency.read(ctx,nowMs)
+    this.method = delay != null ? 'latency' : 'unavailable'
     const latency = (v: number) => Number.isFinite(v) && v >= 0 && v <= 2 ? v : 0
-    return ctx.currentTime - latency(ctx.baseLatency) - latency(ctx.outputLatency)
+    return ctx.currentTime - latency(ctx.baseLatency) - (delay ?? 0)
   }
 }
 

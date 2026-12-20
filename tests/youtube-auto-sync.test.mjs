@@ -195,3 +195,16 @@ test('a few outliers in a steady two-player trace do not prevent refinement',()=
   const commands=trace.map((ms,i)=>s.sample(i*310,10,10.017,200,1,i*310,.025,false,.09,.082,1,true,ms))
   assert.deepEqual(commands.filter(x=>x!=null),[10.082])
 })
+
+test('initial wireless bias can settle early only with repeated fresh observations',()=>{
+  function run(error,ref=t=>t) {
+    const sync=new YouTubeAutoSync()
+    for(let t=0;t<=2600;t+=180){
+      if(sync.sample(t,10,10+error/1000,120,1,ref(t),.025,true,.09,.082,1,true,error)!=null)return t
+    }
+    return null
+  }
+  assert.equal(run(16),1800)
+  assert.equal(run(7),null)
+  assert.equal(run(16,()=>1),null)
+})

@@ -874,6 +874,7 @@ function Room({ id }: { id: string }) {
               <>
                 <YouTubePanel
                   startShift={session.startShift}
+                  joinHint={session.joinHint}
                   group={session.group}
                   reportYoutube={session.reportYoutube}
                   room={room}

@@ -34,7 +34,7 @@ test('output estimate waits for a stable device and forgets stale or implausible
   assert.equal(e.read(42),null)
   for(const n of [42,43,41]) assert.equal(e.read(n),null)
   assert.equal(e.read(42),42)
-  for(const bad of [null,0,NaN,-1,Infinity,101,18]) assert.equal(e.read(bad),null)
+  for(const bad of [null,0,NaN,-1,Infinity,1001,18]) assert.equal(e.read(bad),null)
 })
 
 test('alternating 40/48 ms buffers do not repeatedly switch compensation on and off',()=>{
@@ -61,4 +61,29 @@ test('small corrections require repeatable seek measurements, isolated from paus
     assert.equal(t.precisionSeek(),delay===87)
   }
   assert.equal(t.lead('scheduled'),77)
+})
+
+test('latency jitter around 100 ms does not alternate between locked and unknown',()=>{
+  const estimate = new OutputEstimate()
+  for(let i=0;i<8;i++) assert.equal(estimate.read(i%2 ? 99 : 101),null)
+  for(let i=0;i<20;i++) assert.equal(estimate.read(i%2 ? 99 : 101),100)
+})
+
+test('large wireless output needs a longer stable window, then tracks a route change',()=>{
+  const estimate = new OutputEstimate()
+  for(const ms of [180,184,180,181,180,180,179,180]) assert.equal(estimate.read(ms),null)
+  assert.equal(estimate.read(180),180)
+  for (const ms of [180,182,179]) assert.equal(estimate.read(ms),180)
+  for(let i=0;i<4;i++) assert.equal(estimate.read(20),null)
+  assert.equal(estimate.read(20),20)
+  for(let i=0;i<40;i++) assert.equal(estimate.read(i%2 ? 150 : 220),null)
+})
+
+test('cold join learns a separate delay without changing warm seeks',()=>{
+  const t=new YouTubeTiming()
+  t.begin('join',1,0,12)
+  for(const ms of [680,760,840,920])t.observe(1,ms,12+(ms-392)/1000)
+  assert.equal(t.lead('join'),392)
+  assert.equal(t.lead('seek'),90)
+  assert.equal(t.lead('start'),500)
 })

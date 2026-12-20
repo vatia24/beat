@@ -18,7 +18,7 @@ export class YouTubeAutoSync {
     this.quietUntil = at + 4500
   }
 
-  private stable(at: number, ref: number, error: number, precise: boolean) {
+  private stable(at: number, ref: number, error: number, precise: boolean, startup: boolean) {
     const ms = Math.round(error * 1000)
     if (at < this.quietUntil || !Number.isFinite(ms) ||
         Math.abs(ms) < 1 || Math.abs(ms) > 34) {
@@ -29,7 +29,10 @@ export class YouTubeAutoSync {
     if (last && (at - last.at > 900 || ref < last.ref || ref - last.ref > 900 ||
         Math.sign(ms) !== Math.sign(last.ms))) this.plateau = []
     if (this.plateau.at(-1)?.ref === ref) return false
-    const span = precise ? 3500 : 4500
+    // Only shorten the initial window for an audible, repeatable bias.
+    // Require ten independent peer timestamps even during fast polling.
+    const early = startup && this.fineAttempts === 0 && Math.abs(ms) >= 12
+    const span = early ? 1700 : precise ? 3500 : 4500
     this.plateau.push({ at, ms, ref })
     this.plateau = this.plateau.filter(p => at - p.at <= span + 650)
     const first = this.plateau[0]
@@ -41,7 +44,7 @@ export class YouTubeAutoSync {
     const spread = values[values.length-2] - values[1]
     const interval = median < 12 ? 30000 : 12000
     const cooldown = Math.min(60000, interval * 2 ** Math.max(0,Math.min(3,this.fineAttempts-1)))
-    return median > 5 && median <= 26 && spread <= Math.min(8,median) &&
+    return median > 5 && median <= 26 && (!early || median >= 12) && spread <= Math.min(early ? 6 : 8,median) &&
       Math.abs(Math.abs(ms) - median) <= 4 && at - this.lastFine >= cooldown
   }
 
@@ -89,7 +92,7 @@ export class YouTubeAutoSync {
     this.finePause = this.waiting = false
     if (track != null && scheduledLead != null) {
       const measured = groupMs == null ? error : groupMs / 1000
-      if (buffered && duration > target + 6 && this.stable(at,referenceAt,measured,threshold < .025) &&
+      if (buffered && duration > target + 6 && this.stable(at,referenceAt,measured,threshold < .025,startup) &&
           Math.abs(error - measured) <= .008 && Math.sign(error) === Math.sign(measured) &&
           magnitude > .005 + 1e-9 && magnitude < .030) {
         this.fineAttempts++

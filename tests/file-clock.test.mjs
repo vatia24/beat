@@ -7,7 +7,7 @@ const source = await readFile(new URL('../src/file-clock.ts', import.meta.url), 
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
 })
-const { DriftController, OutputClock, RateHistory, startPoint, voiceAction } = await import(
+const { BrowserLatency, DriftController, OutputClock, RateHistory, startPoint, voiceAction } = await import(
   'data:text/javascript;base64,' + Buffer.from(outputText).toString('base64')
 )
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-8, `${a} vs ${b}`)
@@ -88,4 +88,34 @@ test('a transient clock spike is ignored, persistent large error of either sign 
     for (const time of [1000, 1500, 2000]) assert.equal(c.update(sign * 0.75, time).restart, false)
     assert.equal(c.update(sign * 0.75, 2500).restart, true)
   }
+})
+
+test('stats fallback needs a fresh bounded window, never adds to direct latency',()=>{
+  const latency=new BrowserLatency()
+  let resets=0
+  const playbackStats={minimumLatency:.199,averageLatency:.2,maximumLatency:.201,resetLatency(){resets++}}
+  const ctx={outputLatency:0,playbackStats}
+  assert.equal(latency.read(ctx,0),null)
+  assert.equal(latency.read(ctx,100),null)
+  assert.equal(latency.read(ctx,200),.2)
+  assert.equal(latency.source,'playbackStats')
+  assert.equal(resets,2)
+  playbackStats.maximumLatency=.3
+  assert.equal(latency.read(ctx,430),null)
+  ctx.outputLatency=.019
+  assert.equal(latency.read(ctx,460),.019)
+  assert.equal(latency.source,'outputLatency')
+  ctx.outputLatency=0
+  playbackStats.maximumLatency=.2
+  assert.equal(latency.read(ctx,510),null)
+  assert.equal(latency.read(ctx,720),.2)
+  assert.equal(latency.read(ctx,2100),null)
+  assert.equal(latency.read({},2200),null)
+})
+
+test('unavailable timing APIs do not interrupt file playback',()=>{
+  const c=new OutputClock()
+  const ctx={currentTime:4,baseLatency:.01,getOutputTimestamp(){throw Error()},get outputLatency(){throw Error()}}
+  near(c.read(ctx,2000),3.99)
+  assert.equal(c.method,'unavailable')
 })

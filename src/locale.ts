@@ -427,6 +427,8 @@ const english: Record<string, string> = {
   'გამოსვლის დაყოვნების კომპენსაცია · საცდელი': 'Compensate for output latency · Experimental',
   'სტაბილური შეფასება ჯერ არ გვაქვს. მოქმედებს პლეერის სინქრონიზაცია.':
     'Waiting for stable output readings. Player sync is active.',
+  ' · შეფასებული კომპენსაცია ': ' · estimated compensation ',
+  'დიდი დაყოვნებაა. ავტომატური კომპენსაციის ზღვარია ±500 ms. ეს შეფასება დინამიკიდან გამოსულ ხმას არ ზომავს.': 'High latency. Automatic correction is limited to ±500 ms. This estimate does not measure acoustic output.',
   'Web Audio-ს შეფასება ამ მოწყობილობაზე ': 'Web Audio estimate on this device ',
   ' · სხვებთან სხვაობა ': ' · Difference from peers ',
   ' · სხვა შეფასებას ველოდებით.': ' · Waiting for another reading.',

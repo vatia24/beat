@@ -77,9 +77,9 @@ test('unknown latency never acts like a zero-latency device and differential is 
   const {guest,host,sample}=fixture()
   sample(host,0,3000,0,{outputMs:2})
   assert.equal(sample(guest,0,3000,0,{outputMs:0}).outputShiftMs,null)
-  assert.equal(sample(guest,0,3500,0,{outputMs:95}).reference,0.06)
+  assert.equal(sample(guest,0,3500,0,{outputMs:95}).reference,0.093)
   assert.equal(sample(guest,0,4000,0,{outputMs:null}).reference,0)
-  assert.equal(sample(guest,0,4500,0,{outputMs:500}).reference,0)
+  assert.equal(sample(guest,0,4500,0,{outputMs:500}).reference,0.498)
 })
 
 test('countdown compares output estimates before play without contaminating playback',()=>{
@@ -88,7 +88,7 @@ test('countdown compares output estimates before play without contaminating play
   assert.equal(prepare(guest,100,60),undefined)
   prepare(host,130,10)
   assert.equal(prepare(guest,320,60).shiftMs,50)
-  assert.equal(prepare(guest,530,95).shiftMs,60)
+  assert.equal(prepare(guest,530,95).shiftMs,85)
   assert.equal(guest.youtube,undefined)
   room.state.version++
   assert.equal(prepare(guest,800,60),undefined)
@@ -100,4 +100,44 @@ test('fast reports are bounded and return to normal after startup',()=>{
   assert.ok(sample(guest,0,1400))
   assert.ok(sample(guest,0,8000))
   assert.equal(sample(guest,0,8200),undefined)
+})
+
+test('wireless speaker on either side: first beat, raw position, projected residual and cap',()=>{
+  for (const [a,b,lead] of [[20,210,190],[210,20,-190],[20,830,500],[910,20,-500],[225,225,0]]) {
+    const {host,guest,sample}=fixture()
+    sample(host,0,120,0,{position:null,outputMs:a})
+    assert.equal(sample(guest,0,220,0,{position:null,outputMs:b}).shiftMs,lead)
+    sample(host,0,3100,0,{outputMs:a})
+    const result=sample(guest,lead/1000,3200,0,{outputMs:b})
+    assert.equal(result.rawDeltaMs,lead)
+    assert.ok(Math.abs(result.deltaMs)<=1)
+    assert.equal(result.outputShiftMs,lead)
+    assert.equal(result.follow,true)
+    assert.equal(sample(host,0,3500,0,{outputMs:a}).follow,false)
+    assert.equal(sample(guest,0,3600,0,{outputMs:1001}).outputShiftMs,null)
+  }
+})
+
+test('an unknown third route cannot dilute a measured pair',()=>{
+  const {host,guest,third,sample}=fixture()
+  sample(host,0,3100,0,{outputMs:25})
+  sample(third,0,3150,0,{outputMs:null})
+  const result=sample(guest,0,3200,0,{outputMs:225})
+  assert.equal(result.reference,.2)
+  assert.equal(result.deltaMs,-200)
+  assert.equal(sample(host,0,3500,0,{outputMs:25}).follow,false)
+})
+
+test('late join learns peer offset before play, cannot steer the host or reuse a stale reference',()=>{
+  const {host,guest,sample}=fixture()
+  sample(host,-.25,3000,0,{outputMs:20})
+  const hint=sample(guest,0,3300,0,{position:null,outputMs:210})
+  assert.equal(hint.type,'youtubeJoinHint')
+  assert.equal(hint.unadjusted,-.25)
+  assert.ok(Math.abs(hint.reference+.06)<1e-6)
+  assert.equal(guest.youtube,undefined)
+  assert.equal(sample(guest,0,3350,0,{position:null}),undefined)
+  assert.equal(sample(guest,0,3900,0,{position:null}).reference,-.25)
+  assert.equal(sample(guest,0,4500,0,{position:null}),undefined)
+  assert.equal(sample(host,0,4600).count,1)
 })

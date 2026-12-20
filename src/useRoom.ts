@@ -24,6 +24,15 @@ export interface YoutubeGroup {
   rawDeltaMs: number | null
 }
 
+interface JoinHint {
+  type:'youtubeJoinHint'
+  version:number
+  at:number
+  reference:number
+  unadjusted:number
+  outputMs:number | null
+}
+
 interface RoomAccess {
   plan: string
   capacity: number
@@ -34,7 +43,8 @@ interface RoomAccess {
 
 type ServerMessage =
   | YoutubeGroup
-  | { type: "youtubePrepare"; version: number; outputMs: number; shiftMs: number }
+  | JoinHint
+  | { type: "youtubePrepare"; at:number; version: number; outputMs: number; shiftMs: number }
   | { type: 'queue'; queue: QueueItem[]; party: Party }
   | { type: 'welcome'; party: Party; resumeKey: string; access: RoomAccess; queue?: QueueItem[]; room: RoomSnapshot; role: Role; participants: number; participantId: string; roster: RosterEntry[] }
   | { type: 'access'; locked: boolean }
@@ -89,7 +99,8 @@ function explainError(code: string) {
 }
 
 export function useRoom(roomId: string, hostToken: string | null) {
-  const startShift = useRef<{version:number; outputMs:number; shiftMs:number} | null>(null)
+  const joinHint = useRef<JoinHint | null>(null)
+  const startShift = useRef<{at:number; version:number; outputMs:number; shiftMs:number} | null>(null)
   const [group, setGroup] = useState<YoutubeGroup | null>(null)
   const reportYoutube = useCallback((version: number, videoId: string, at: number, position: number | null, corrections: number, trimMs: number, correcting: boolean, outputMs: number | null) => {
     const ws = socket.current
@@ -264,6 +275,9 @@ export function useRoom(roomId: string, hostToken: string | null) {
         let message: ServerMessage
         try { message = JSON.parse(event.data) as ServerMessage } catch { return }
         switch (message.type) {
+          case 'youtubeJoinHint':
+            if (message.version === snapshot.current?.version) joinHint.current = message
+            break
           case 'youtubePrepare':
             if (message.version === snapshot.current?.version) startShift.current = message
             break
@@ -505,7 +519,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
       ws.send(JSON.stringify({ type:'member', participantId, op }))
   }
   return {
-    group, startShift, reportYoutube, queue, editQueue, access, lockRoom, recovery, manage, rename, party, partyAction,
+    group, startShift, joinHint, reportYoutube, queue, editQueue, access, lockRoom, recovery, manage, rename, party, partyAction,
     room,
     role,
     connected,

@@ -427,6 +427,7 @@ const english: Record<string, string> = {
   'გამოსვლის დაყოვნების კომპენსაცია · საცდელი': 'Compensate for output latency · Experimental',
   'სტაბილური შეფასება ჯერ არ გვაქვს. მოქმედებს პლეერის სინქრონიზაცია.':
     'Waiting for stable output readings. Player sync is active.',
+  'წყვილის შეფასებული სხვაობა': 'Estimated pair difference',
   ' · შეფასებული კომპენსაცია ': ' · estimated compensation ',
   'დიდი დაყოვნებაა. ავტომატური კომპენსაციის ზღვარია ±500 ms. ეს შეფასება დინამიკიდან გამოსულ ხმას არ ზომავს.': 'High latency. Automatic correction is limited to ±500 ms. This estimate does not measure acoustic output.',
   'Web Audio-ს შეფასება ამ მოწყობილობაზე ': 'Web Audio estimate on this device ',
@@ -441,7 +442,9 @@ const english: Record<string, string> = {
     'Values are in ms. Zero resets the adjustment. Readings reflect player position, not speaker output.',
   'სინქრონიზაციის დეტალები': 'Sync details',
   'პლეერების პოზიციების სხვაობა მორგებამდე': 'Player difference before adjustments',
-  'პირველი წამის ბოლო შეფასება': 'Last estimate in the first second',
+  'პირველი შეფასება საწყის წამში': 'First estimate in the first second',
+  'პლეერის შეფასებული აცდენა · p95': 'Estimated player offset · p95',
+  'თითო მონაკვეთში ბოლო 600 გაზომვამდე. გაზომვებს შორის მაქსიმალური შუალედი': 'Up to 600 recent samples per phase. Longest gap between measurements',
   '· მიზანი ±10 ms': '· target ±10 ms',
   'სტარტის წინსწრება': 'Start lead',
   'ms · გამოსვლის შესწორება': 'ms · output adjustment',

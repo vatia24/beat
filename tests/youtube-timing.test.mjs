@@ -7,7 +7,7 @@ const source = await readFile(new URL('../src/youtube-timing.ts', import.meta.ur
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
 })
-const { YouTubeTiming, OutputEstimate } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
+const { YouTubeTiming, OutputEstimate, SyncWindow } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
 
 test('start, resume and seek learn independent settled delays', () => {
   const t = new YouTubeTiming()
@@ -86,4 +86,15 @@ test('cold join learns a separate delay without changing warm seeks',()=>{
   assert.equal(t.lead('join'),392)
   assert.equal(t.lead('seek'),90)
   assert.equal(t.lead('start'),500)
+})
+
+test('sync diagnostics separate launch, deduplicate, expose gaps and reset per play command', () => {
+  const stats = new SyncWindow()
+  stats.record(2,400, -43)
+  stats.record(2,400, 100)
+  for(let i=0;i<20;i++) stats.record(2,5000+i*300,i===0 ? 90 : -6)
+  assert.deepEqual(stats.read(16000),{start:'43 ms (n=1)', steady:'6 ms (n=20)',gap:5300})
+  stats.record(3,8000,3)
+  stats.record(2,9000,100)
+  assert.deepEqual(stats.read(8200),{start:'—',steady:'3 ms (n=1)',gap:200})
 })

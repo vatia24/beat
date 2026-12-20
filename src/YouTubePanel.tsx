@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RoomSnapshot } from "./protocol";
 import { loadYouTubeApi, type YouTubePlayer } from "./youtube-api";
 import { enableOutputEstimate, outputDelayMs, latencySource, watchOutput } from "./roomAudio";
-import { YouTubeTiming, OutputEstimate } from "./youtube-timing";
+import { YouTubeTiming, OutputEstimate, SyncWindow } from "./youtube-timing";
 import { YouTubeResync } from "./youtube-resync";
 import { ScheduledSeek } from "./youtube-rendezvous";
 import { YouTubeAutoSync } from "./youtube-auto-sync";
@@ -22,6 +22,7 @@ interface PanelProps {
   group: import('./useRoom').YoutubeGroup | null;
   joinHint: ReturnType<typeof import('./useRoom').useRoom>['joinHint'];
   startShift: ReturnType<typeof import('./useRoom').useRoom>['startShift'];
+  suspendYoutube: ReturnType<typeof import('./useRoom').useRoom>['suspendYoutube'];
   reportYoutube: ReturnType<typeof import('./useRoom').useRoom>['reportYoutube'];
   room: RoomSnapshot;
   serverNow: () => number | null;
@@ -110,6 +111,7 @@ function ActivePlayer(props: PanelProps & {
   }, []);
   const corrections = useRef(0);
   const stableSince = useRef<number | null>(null);
+  const stats = useRef(new SyncWindow());
   const launch = useRef({version:-1, lead:0, shift:0, last:0, firstSecond:null as number|null, consecutive:0, alignedMs:null as number | null});
   const lastPrepare = useRef(-Infinity);
   const seekSettles = useRef(0);
@@ -145,6 +147,7 @@ function ActivePlayer(props: PanelProps & {
     scheduled.current = job;
     scheduledCount.current++;
     timing.cancel();
+    latest.current.suspendYoutube(room.version,videoId);
     reportYoutube(room.version, videoId, now, p.getCurrentTime(), corrections.current, trim.current, true, currentDelay.current);
     const advance = () => {
       const current = latest.current;
@@ -315,14 +318,14 @@ function ActivePlayer(props: PanelProps & {
     const shift = pre?.version === room.version && now - pre.at <= 1200 && pre.outputMs === currentDelay.current &&
       outputEnabled.current && autoSyncEnabled.current ? pre.shiftMs : 0;
     const lead = timing.lead(kind) + trim.current + shift;
-    if (remaining > lead) {
+    if (remaining > lead || (room.anchorMediaSec === 0 && remaining > 1400)) {
       if (prepared.current !== room.version) {
         // A resumed room has a non-zero anchor. A cue never starts playback.
         if (room.anchorMediaSec > 0) p.cueVideoById({ videoId, startSeconds: room.anchorMediaSec });
         prepared.current = room.version;
         setNotice(tr("საერთო სტარტი დანიშნულია."));
       }
-      pending.current = window.setTimeout(() => apply(), Math.ceil(Math.min(remaining - lead, 100)));
+      pending.current = window.setTimeout(() => apply(), Math.ceil(Math.min(remaining - Math.min(lead,1400), 100)));
       return;
     }
 
@@ -452,7 +455,11 @@ function ActivePlayer(props: PanelProps & {
           }
           const previous = lastState.current;
           const state = labels[data] ?? "UNKNOWN";
-          if (state !== "PLAYING") { stableSince.current = null; }
+          if (state !== "PLAYING") {
+            stableSince.current = null;
+            if (previous === "PLAYING" && current.room.playing)
+              current.suspendYoutube(current.room.version,current.videoId);
+          }
           report(state);
           if (state === "BUFFERING") setNotice(tr("ეს ტელეფონი ვიდეოს ტვირთავს."));
           if (state === "ENDED") { finishManual(); setNotice(tr("ვიდეო დასრულდა.")); }
@@ -583,7 +590,9 @@ function ActivePlayer(props: PanelProps & {
       if (startup && now < room.anchorServerMs && ready.current && !held.current &&
           (latest.current.optedIn || latest.current.role === "host") && local - lastPrepare.current >= 190) {
         lastPrepare.current = local;
-        latest.current.reportYoutube(room.version, latest.current.videoId, now, null, 0, 0, false, delay);
+        const primed = prime.current?.phase === 'ready' ||
+          (!prime.current && !!p && [2,5].includes(p.getPlayerState()))
+        latest.current.reportYoutube(room.version, latest.current.videoId, now, null, 0, 0, false, delay, primed);
       }
       if (!p || !ready.current || !connected || !room.playing ||
           applied.current !== room.version || held.current || awaitingNativePlay.current ||
@@ -600,13 +609,16 @@ function ActivePlayer(props: PanelProps & {
       }
       const g = latest.current.group;
       const start = launch.current;
-      if (start.version === room.version && g?.version === room.version && g.deltaMs != null &&
-          g.at >= room.anchorServerMs && g.at <= room.anchorServerMs + 1000) start.firstSecond = g.deltaMs;
+      const trackingError = g?.version === room.version && g.count >= 2 && g.peerAt != null &&
+        now - g.peerAt <= 1600 && now - g.at <= 1600 ? g.pairGapMs ?? g.deltaMs : null;
+      if (g && trackingError != null) stats.current.record(room.version, g.at-room.anchorServerMs, trackingError);
+      if (start.version === room.version && g?.version === room.version && trackingError != null && start.firstSecond == null &&
+          g.at >= room.anchorServerMs && g.at <= room.anchorServerMs + 1000) start.firstSecond = trackingError;
       if (start.version === room.version && start.alignedMs == null && g?.version === room.version &&
           g.at > start.last && g.at >= room.anchorServerMs) {
         if (g.at - start.last > 1200) start.consecutive = 0;
         start.last = g.at;
-        start.consecutive = g.deltaMs != null && Math.abs(g.deltaMs) <= 15 ? start.consecutive + 1 : 0;
+        start.consecutive = trackingError != null && Math.abs(trackingError) <= 15 ? start.consecutive + 1 : 0;
         if (start.consecutive >= 3) start.alignedMs = g.at - room.anchorServerMs;
       }
       if (local < seekSettles.current || local < routeSettles.current) return;
@@ -637,6 +649,7 @@ function ActivePlayer(props: PanelProps & {
           return;
         }
         const destination = seek;
+        latest.current.suspendYoutube(room.version,latest.current.videoId);
         timing.begin("seek", room.version, local, destination);
         p.seekTo(destination, true);
         setNotice(tr("ჯგუფთან გასასწორებლად პლეერს გადახვევა მოვთხოვეთ. YouTube-ის სინქრონიზაცია მიახლოებითია."));
@@ -646,6 +659,7 @@ function ActivePlayer(props: PanelProps & {
     const visible = new IntersectionObserver(() => reconcile(), { threshold: [0, 0.5, 0.51, 1] });
     visible.observe(node);
     function onVisibility() {
+      if (document.hidden) latest.current.suspendYoutube(latest.current.room.version,latest.current.videoId);
       estimate.current.read(null);
       if (!document.hidden) { reconcile(); return; }
       cancelScheduled();
@@ -660,6 +674,8 @@ function ActivePlayer(props: PanelProps & {
       }
     }
     function routeChanged() {
+      const current = latest.current;
+      if (current.room.playing) current.suspendYoutube(current.room.version,current.videoId);
       estimate.current.read(null);
       currentDelay.current = null;
       setOutputMs(null);
@@ -765,6 +781,7 @@ function ActivePlayer(props: PanelProps & {
     applied.current = room.version;
     timing.cancel();
     lastSent.current = -Infinity;
+    latest.current.suspendYoutube(room.version,latest.current.videoId);
     manual.current = new YouTubeResync(room.version, performance.now(), timing.lead("scheduled") / 1000);
     resyncCount.current++;
     setChecking(true);
@@ -781,6 +798,8 @@ function ActivePlayer(props: PanelProps & {
 
   const g = props.group;
   const now = props.serverNow();
+  const distribution = props.room.playing && stats.current.version === props.room.version && now != null
+    ? stats.current.read(now-props.room.anchorServerMs) : null;
   const fresh = props.connected && props.room.playing && g && g.version === props.room.version &&
     now !== null && now - g.at <= 2000;
   return <>
@@ -802,8 +821,10 @@ function ActivePlayer(props: PanelProps & {
     <p className={fault ? "error" : "status-note"} role="status">{noticeText(fault || notice)}</p>
     {fresh && autoSync && automatic.current.holding && g.follow && !checking &&
       <p className="status-note">{tr("აცდენას ვაკვირდებით. თუ შენარჩუნდა, პლეერი ავტომატურად ისევ სცდის გასწორებას.")}</p>}
-    {fresh && g.peerAt != null && now - g.peerAt <= 1600 && g.deltaMs != null && lastState.current === "PLAYING" &&
+    {fresh && g.peerAt != null && now - g.peerAt <= 1600 && g.deltaMs != null && g.follow && lastState.current === "PLAYING" &&
       <p className="status-note peer-error">{tr("სხვა პლეერებთან შეფასებული აცდენა")} {g.deltaMs > 0 ? "+" : ""}{g.deltaMs} {tr("ms · ხმის მორგების გათვალისწინებით")}</p>}
+    {fresh && g.peerAt != null && now - g.peerAt <= 1600 && !g.follow && g.pairGapMs != null &&
+      <p className="status-note">{tr("წყვილის შეფასებული სხვაობა")} {g.pairGapMs} ms</p>}
     <details className="sync-details output-proxy">
       <summary>{tr("გამოსვლის კომპენსაცია ·")} {!useOutput ? tr("გამორთულია") : outputMs == null ? tr("მონაცემები არ არის") : outputMs + " ms"}</summary>
       <label><input type="checkbox" checked={useOutput} disabled={checking} onChange={e => {
@@ -838,9 +859,13 @@ function ActivePlayer(props: PanelProps & {
       <p>{tr("ერთეულია ms. ნული აუქმებს მორგებას. მონაცემები პლეერის პოზიციას ასახავს, დინამიკის ხმა არ იზომება.")}</p>
     </details>
     <details className="sync-details"><summary>{tr("სინქრონიზაციის დეტალები")}</summary>
+    {distribution && <>
+      <p>{tr("პლეერის შეფასებული აცდენა · p95")} · 0–5 s {distribution.start} · 5+ s {distribution.steady}</p>
+      <p>{tr("თითო მონაკვეთში ბოლო 600 გაზომვამდე. გაზომვებს შორის მაქსიმალური შუალედი")} {distribution.gap} ms</p>
+    </>}
     {fresh && g.rawDeltaMs != null && g.peerAt != null && now - g.peerAt <= 1600 &&
       <p>{tr("პლეერების პოზიციების სხვაობა მორგებამდე")} {g.rawDeltaMs} ms</p>}
-    {launch.current.version === props.room.version && <p>{tr("პირველი წამის ბოლო შეფასება")} {launch.current.firstSecond == null ? "—" : launch.current.firstSecond + " ms"} {tr("· მიზანი ±10 ms")}</p>}
+    {launch.current.version === props.room.version && <p>{tr("პირველი შეფასება საწყის წამში")} {launch.current.firstSecond == null ? "—" : launch.current.firstSecond + " ms"} {tr("· მიზანი ±10 ms")}</p>}
     {launch.current.version === props.room.version && <p>{tr("სტარტის წინსწრება")} {Math.round(launch.current.lead)} {tr("ms · გამოსვლის შესწორება")} {launch.current.shift} {tr("ms · ზედიზედ 3 შეფასება ±15 ms-ში")} {launch.current.alignedMs == null ? tr("ჯერ არ დაფიქსირებულა") : (launch.current.alignedMs/1000).toFixed(2) + tr(" წამში")}</p>}
     <p>{tr("სამიზნე ±5 ms · მცირე აცდენის კორექციები")} {automatic.current.refinements}</p>
     <p>{tr("პაუზით გასწორება")} {scheduledCount.current} {tr("· გაშვების წინსწრება")} {timing.lead("scheduled")} ms</p>

@@ -208,3 +208,15 @@ test('initial wireless bias can settle early only with repeated fresh observatio
   assert.equal(run(7),null)
   assert.equal(run(16,()=>1),null)
 })
+
+test('16 ms plateau can converge at lower peer report rates without reusing samples',()=>{
+  for(const interval of [100,200,300,600]){
+    const sync=new YouTubeAutoSync()
+    let correction=null
+    for(let at=0;at<6000;at+=50){
+      const ref=Math.floor(at/interval)*interval
+      if(sync.sample(at,20,20.016,100,1,ref,.025,true,.09,.082,1,true,16)!=null){correction=at;break}
+    }
+    assert.ok(correction>=1700 && correction<=2550,String(interval)+'ms: '+correction)
+  }
+})

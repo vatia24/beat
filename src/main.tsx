@@ -877,6 +877,7 @@ function Room({ id }: { id: string }) {
                   joinHint={session.joinHint}
                   group={session.group}
                   reportYoutube={session.reportYoutube}
+                  suspendYoutube={session.suspendYoutube}
                   room={room}
                   armed={unlocked}
                   onArm={() => setUnlocked(true)}

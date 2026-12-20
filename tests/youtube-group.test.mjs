@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { youtubeGroup } from '../server/youtube-group.mjs'
+import { youtubeGroup, suspendYoutube, startupExtension } from '../server/youtube-group.mjs'
 
 function fixture(){
   const [guest,host,third,fourth] = [{},{},{},{}]
@@ -79,6 +79,7 @@ test('unknown latency never acts like a zero-latency device and differential is 
   assert.equal(sample(guest,0,3000,0,{outputMs:0}).outputShiftMs,null)
   assert.equal(sample(guest,0,3500,0,{outputMs:95}).reference,0.093)
   assert.equal(sample(guest,0,4000,0,{outputMs:null}).reference,0)
+  sample(host,0,4300,0,{outputMs:2})
   assert.equal(sample(guest,0,4500,0,{outputMs:500}).reference,0.498)
 })
 
@@ -140,4 +141,72 @@ test('late join learns peer offset before play, cannot steer the host or reuse a
   assert.equal(sample(guest,0,3900,0,{position:null}).reference,-.25)
   assert.equal(sample(guest,0,4500,0,{position:null}),undefined)
   assert.equal(sample(host,0,4600).count,1)
+})
+
+test('stalled host cannot drag a healthy guest back and must rejoin it',()=>{
+  const {host,guest,sample}=fixture()
+  sample(host,-3,3000,0)
+  const healthy=sample(guest,0,3100,0)
+  assert.equal(healthy.follow,false)
+  assert.equal(healthy.reference,0)
+  const recovery=sample(host,-3,3400,0)
+  assert.equal(recovery.follow,true)
+  assert.equal(recovery.deltaMs,-3000)
+  sample(guest,0,3500,0)
+  assert.equal(sample(host,0,3750,0).reference,0)
+})
+
+test('correction transitions bypass throttling, expired or old version peers cannot steer',()=>{
+  const {host,guest,room,sample}=fixture()
+  sample(host,0,3000,0)
+  sample(guest,.1,3020,0)
+  suspendYoutube(room,guest,{videoId:'music',version:3})
+  assert.equal(guest.youtube.correcting,false)
+  sample(guest,.1,3030,0,{correcting:true})
+  assert.equal(guest.youtube.correcting,true)
+  assert.equal(sample(host,0,3300,0).peerAt,null)
+  sample(guest,.2,3400,0)
+  assert.equal(sample(host,0,3650,0).peerAt,null)
+  assert.equal(sample(guest,.2,4700,0).follow,false)
+})
+
+test('one reference for diagnostics, automatic correction and late joins',()=>{
+  const {host,guest,third,fourth,sample}=fixture()
+  sample(host,0,3000,0)
+  sample(guest,0,3050,0)
+  const outlier=sample(third,.2,3100,0)
+  assert.equal(outlier.deltaMs,200)
+  const stable=sample(host,0,3300,0)
+  assert.equal(stable.deltaMs,0)
+  assert.equal(stable.reference,stable.peerReference)
+  assert.equal(sample(fourth,0,3400,0,{position:null}).reference,stable.reference)
+})
+
+test('a single unprepared listener can request bounded startup grace only before the deadline',()=>{
+  const {host,guest,sample,room}=fixture()
+  room.state.anchorServerMs=3200
+  room.state.anchorMediaSec=0
+  sample(host,0,1200,0,{position:null,ready:true})
+  assert.equal(startupExtension(room,1300),0)
+  sample(guest,0,1250,0,{position:null,ready:false})
+  assert.equal(startupExtension(room,1400),1100)
+  assert.equal(startupExtension(room,1850),0)
+  sample(guest,0,1500,0,{position:null,ready:true})
+  assert.equal(startupExtension(room,1600),0)
+})
+
+test('groups of 2, 3, 5 and 10 agree on a normalized timeline with mixed output delays',()=>{
+  for(const size of [2,3,5,10]){
+    const {room,host,sample}=fixture()
+    const clients=[host,...Array.from({length:size-1},()=>({}))]
+    room.members=new Set(clients)
+    for(let round=0;round<3;round++)clients.forEach((c,i)=>{
+      const g=sample(c,i*.03,3000+round*300+i,0,{outputMs:20+i*30})
+      if(round) {
+        assert.equal(g.count,size)
+        assert.ok(Math.abs(g.reference-i*.03)<1e-6)
+        assert.ok(Math.abs(g.deltaMs)<=1)
+      }
+    })
+  }
 })

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AudioRequestError, createAudioStore } from './audio-store.mjs';
-import { youtubeGroup } from './youtube-group.mjs'
+import { youtubeGroup, suspendYoutube, startupExtension } from './youtube-group.mjs'
 import { startStream, httpsPcm } from './stream.mjs';
 import { audioUrl } from './https-audio.mjs';
 import { beta, clientKey, limiter, permissions, displayName } from './access.mjs';
@@ -506,6 +506,10 @@ export function createBeatroomServer({
         room.locked = msg.locked;
         return broadcast(room, { type: 'access', locked: room.locked });
       }
+      if (room && msg.type === 'youtubeSuspend') {
+        suspendYoutube(room, socket, msg);
+        return;
+      }
       if (msg.type === 'youtubeSample') {
         if (!room) return
         const result = youtubeGroup(room, socket, msg, received)
@@ -682,6 +686,19 @@ export function createBeatroomServer({
       }
       room.state.version++;
       if (!room.started && room.state.playing && room.members.size >= 2) { room.started=true; events.groupStarts++; }
+      clearTimeout(room.youtubeCommit);
+      const planned = room.state;
+      if (planned.playing && planned.videoId && !planned.anchorMediaSec && planned.anchorServerMs-received >= 3100) {
+        const owner = room;
+        owner.youtubeCommit = setTimeout(() => {
+          if (owner.state !== planned || !rooms.has(planned.id)) return;
+          const extra = startupExtension(owner,now());
+          if (!extra) return;
+          // A later anchor for the same play command. Keep the prepared iframe and command id.
+          owner.state = {...planned,anchorServerMs:planned.anchorServerMs + extra};
+          broadcast(owner,{type:'state',room:owner.state});
+        },planned.anchorServerMs-received-1800).unref();
+      }
       room.seen.add(requestId);
       if (room.seen.size > 256) room.seen.delete(room.seen.values().next().value);
       broadcast(room, { type: 'state', room: room.state });
@@ -698,6 +715,7 @@ export function createBeatroomServer({
       const meta = room.sockets.get(socket);
       room.sockets.delete(socket);
       room.members.delete(socket);
+      if (room.youtubeLeader === socket) room.youtubeLeader = null;
       if (forgetVotes(room, socket)) publishQueue(room);
       if (!room.members.size) {
         room.emptySince = now();

@@ -30,13 +30,17 @@ export class YouTubeAutoSync {
         Math.sign(ms) !== Math.sign(last.ms))) this.plateau = []
     if (this.plateau.at(-1)?.ref === ref) return false
     // Only shorten the initial window for an audible, repeatable bias.
-    // Require ten independent peer timestamps even during fast polling.
+    // Count independent observations, adapting to the actual peer update cadence.
     const early = startup && this.fineAttempts === 0 && Math.abs(ms) >= 12
     const span = early ? 1700 : precise ? 3500 : 4500
     this.plateau.push({ at, ms, ref })
-    this.plateau = this.plateau.filter(p => at - p.at <= span + 650)
+    this.plateau = this.plateau.filter(p => at - p.at <= span + 900)
     const first = this.plateau[0]
-    if (this.plateau.length < 10 || at - first.at < span || ref - first.ref < span - 500) return false
+    if (this.plateau.length < 5 || at - first.at < span || ref - first.ref < span - 500) return false
+    const gaps = this.plateau.slice(1).map((p,i)=>p.ref-this.plateau[i].ref).sort((a,b)=>a-b)
+    const cadence = Math.max(1,gaps[Math.floor(gaps.length/2)])
+    const required = Math.max(5, Math.min(10, Math.floor(span/cadence)+1))
+    if (this.plateau.length < required) return false
     const values = this.plateau.map(p => Math.abs(p.ms)).sort((a,b) => a-b)
     const mid = Math.floor(values.length / 2)
     const median = (values[mid] + values[Math.floor((values.length-1)/2)]) / 2

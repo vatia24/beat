@@ -22,6 +22,7 @@ export interface YoutubeGroup {
   deltaMs: number | null
   outputShiftMs: number | null
   rawDeltaMs: number | null
+  pairGapMs: number | null
 }
 
 interface JoinHint {
@@ -102,10 +103,15 @@ export function useRoom(roomId: string, hostToken: string | null) {
   const joinHint = useRef<JoinHint | null>(null)
   const startShift = useRef<{at:number; version:number; outputMs:number; shiftMs:number} | null>(null)
   const [group, setGroup] = useState<YoutubeGroup | null>(null)
-  const reportYoutube = useCallback((version: number, videoId: string, at: number, position: number | null, corrections: number, trimMs: number, correcting: boolean, outputMs: number | null) => {
+  const suspendYoutube = useCallback((version:number,videoId:string) => {
+    const ws=socket.current
+    if (ws?.readyState===WebSocket.OPEN && ws.bufferedAmount<65536)
+      ws.send(JSON.stringify({type:'youtubeSuspend',version,videoId}))
+  },[])
+  const reportYoutube = useCallback((version: number, videoId: string, at: number, position: number | null, corrections: number, trimMs: number, correcting: boolean, outputMs: number | null, ready?:boolean) => {
     const ws = socket.current
     if (ws?.readyState === WebSocket.OPEN && !ws.bufferedAmount)
-      ws.send(JSON.stringify({ type: 'youtubeSample', version, videoId, at, position, corrections, trimMs, correcting, outputMs }))
+      ws.send(JSON.stringify({ type: 'youtubeSample', version, videoId, at, position, corrections, trimMs, correcting, outputMs, ready }))
   }, [])
   const [room, setRoom] = useState<RoomSnapshot | null>(null)
   const [role, setRole] = useState<Role>('guest')
@@ -196,7 +202,9 @@ export function useRoom(roomId: string, hostToken: string | null) {
         setParticipantSamples(new Map())
         }
       if (localReady.current && localReady.current.fileId !== value.file?.id) localReady.current = null
+      const start = value.playing && value.videoId && value.version !== snapshot.current?.version
       snapshot.current = value
+      if (start && value.anchorServerMs > (serverNow() ?? Infinity)) probeNow?.()
       checkpoint()
       setRoom(value)
       if (pending.current && value.version > pending.current.version) clearCommand()
@@ -258,7 +266,9 @@ export function useRoom(roomId: string, hostToken: string | null) {
         }
         ws.send(JSON.stringify({ type: 'ping', id, t1 }))
         window.clearTimeout(sampleTimer)
-        sampleTimer = window.setTimeout(ping, seq < 7 || !clock.current.now(t1) ? 300 : 2500)
+        const room = snapshot.current
+        const countdown = room?.videoId && room.playing && room.anchorServerMs > (clock.current.now(t1) ?? Infinity)
+        sampleTimer = window.setTimeout(ping, seq < 7 || !fresh || countdown ? 300 : 2500)
       }
 
       ws.onopen = () => {
@@ -519,7 +529,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
       ws.send(JSON.stringify({ type:'member', participantId, op }))
   }
   return {
-    group, startShift, joinHint, reportYoutube, queue, editQueue, access, lockRoom, recovery, manage, rename, party, partyAction,
+    group, startShift, joinHint, reportYoutube, suspendYoutube, queue, editQueue, access, lockRoom, recovery, manage, rename, party, partyAction,
     room,
     role,
     connected,

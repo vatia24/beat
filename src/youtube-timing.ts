@@ -102,3 +102,37 @@ export class OutputEstimate {
     return this.stable
   }
 }
+
+// Keep the startup distribution separate from the most recent steady playback.
+export class SyncWindow {
+  version = -1
+  private last = -Infinity
+  private longest = 0
+  private buckets: number[][] = [[], []]
+  private labels = ['—','—']
+
+  record(version:number, elapsed:number, error:number) {
+    if (!Number.isFinite(error) || !Number.isFinite(elapsed) || elapsed < 0 || version < this.version) return
+    if (version !== this.version) {
+      this.version = version
+      this.buckets = [[], []]
+      this.labels = ['—','—']
+      this.last = -Infinity
+      this.longest = 0
+    }
+    if (elapsed <= this.last) return
+    if (Number.isFinite(this.last)) this.longest = Math.max(this.longest, elapsed - this.last)
+    this.last = elapsed
+    const index = elapsed < 5000 ? 0 : 1
+    const bucket = this.buckets[index]
+    bucket.push(Math.abs(error))
+    if (bucket.length > 600) bucket.shift()
+    const ordered = [...bucket].sort((a,b)=>a-b)
+    this.labels[index] = ordered[Math.ceil(.95*ordered.length)-1] + ' ms (n=' + ordered.length + ')'
+  }
+
+  read(elapsed:number) {
+    return {start:this.labels[0], steady:this.labels[1],
+      gap:Number.isFinite(this.last) ? Math.round(Math.max(this.longest,elapsed-this.last)) : 0}
+  }
+}

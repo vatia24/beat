@@ -434,3 +434,69 @@ test('delegation is scoped to one connection, playback and queue operations', as
   returning.send({type:'join',roomId,resumeKey:g.resumeKey});
   assert.equal((await returning.next('error')).code,'room_locked');
 });
+
+test('party permissions, moderation, votes and versioned A/B/A/B transport', async t => {
+  let at = 0;
+  const {createRoom,connect} = await fixture(t,{now:()=>at});
+  const {roomId,hostToken} = await createRoom();
+  const host = await connect(), guest = await connect();
+  host.send({type:'join',roomId,hostToken});
+  await host.next('welcome');
+  guest.send({type:'join',roomId});
+  const welcome = await guest.next('welcome');
+  assert.equal(welcome.party.suggestions,false);
+  assert.equal(welcome.party.voting,false);
+  await host.next('presence');
+  const pair = async type => Promise.all([host.next(type),guest.next(type)]);
+  const party = async (client,op,fields={}) => {
+    client.send({type:'party',op,...fields});
+    return pair('queue');
+  };
+  const A='Qr0-7Ds79zo', B='1w7OgIMMRc4', C='bqcPx0KRsRM';
+  const song=id=>({id:'yt:'+id,title:id,artist:'artist'});
+  for(const op of ['suggestions','voting','suggest','shuffle','accept','reject']) {
+    guest.send({type:'party',op,song:song(B),enabled:true});
+    assert.equal((await guest.next('error')).code,'forbidden');
+  }
+  await party(host,'suggestions',{enabled:true});
+  const [p] = await party(guest,'suggest',{song:song(C)});
+  await party(host,'reject',{key:p.party.pending[0].key});
+  for (const id of [C,B]) {
+    const [state]=await party(guest,'suggest',{song:song(id)});
+    guest.send({type:'party',op:'suggest',song:song(id)});
+    assert.equal((await guest.next('error')).code,'duplicate_song');
+    await party(host,'accept',{key:state.party.pending[0].key});
+  }
+  const [manual]=await party(host,'voting',{enabled:true});
+  at += 5000; // Refill after testing the group of denied actions.
+  const key=manual.queue[1].key;
+  for (let i=0;i<2;i++) {
+    const [h,g]=await party(guest,'vote',{key,enabled:true});
+    assert.equal(h.queue[0].id,'yt:'+B);
+    assert.equal(h.queue[0].votes,1);
+    assert.equal(g.queue[0].voted,true);
+    assert.equal(h.queue[0].voted,false);
+  }
+  const [reset]=await party(host,'voting',{enabled:false});
+  assert.deepEqual(reset.queue,manual.queue);
+  await party(host,'voting',{enabled:true});
+  await party(guest,'vote',{key,enabled:true});
+  host.send({type:'command',action:'youtubePlay',videoId:A,version:0,requestId:'A'});
+  await pair('state');
+  guest.send({type:'command',action:'next',version:1,requestId:'blocked'});
+  assert.equal((await guest.next('error')).code,'forbidden');
+  let version=1;
+  for(const [action,id] of [['next',B],['previous',A],['next',B]]) {
+    const request={type:'command',action,version,requestId:String(version)};
+    host.send(request);
+    const [q]=await pair('queue');
+    assert.equal(q.queue.at(-1).id,'yt:'+C);
+    const [h,g]=await pair('state');
+    assert.deepEqual(h.room,g.room);
+    assert.equal(h.room.videoId,id);
+    assert.equal(h.room.playing,true);
+    assert.equal(h.room.version,++version);
+    host.send(request);
+    assert.deepEqual((await host.next('state')).room,h.room);
+  }
+});

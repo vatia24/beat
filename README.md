@@ -53,3 +53,9 @@ New 32-hex room addresses are derived from the host's random credential. The hos
 No media, direct audio URLs, names, delegated permissions or guest tickets are in the checkpoint. Re-upload or reselect direct audio after recovery. This is best-effort recovery, not permanent storage. Closing the host tab or losing the credential can make it unavailable. The six-hour window filters stale snapshots, not credential validity. Old 12-hex links cannot be restored. Keep one server instance.
 
 Participants can set an optional room display name. All members see the name and a coarse device type. They are user-supplied labels, not proof of identity. Hosts can disconnect guests or temporarily share transport and existing queue controls. Delegation expires on disconnect. Removing a guest from an unlocked room does not ban them. Lock first to prevent a fresh join.
+
+## Party Mode and YouTube transport
+
+The host can independently enable guest suggestions and queue voting. Both start off. Up to three pending submissions per guest connection and 20 per room. Only the host can approve or decline. Turning suggestions off stops new submissions and leaves the existing ones available for review. Each connected device can toggle one vote per approved item. Votes are removed on disconnect. Turning voting off clears the votes and returns to manual order. The host can shuffle when voting is off.
+
+Previous and Next start synchronized YouTube playback from the beginning of the selected track. Previous saves the track being left at the front of the queue, ahead of votes. The queue must have a free slot. History covers the last 20 YouTube selections and resets on switching to another source. Recovery includes history and the visible queue order, but resets party switches, votes and pending suggestions.

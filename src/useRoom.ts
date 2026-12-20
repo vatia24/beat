@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { SessionClock, type RoomSnapshot, type QueueItem, type Song } from './protocol'
+import { SessionClock, type RoomSnapshot, type QueueItem, type Song, type Party, type PartyAction } from './protocol'
 import { roomSocketUrl } from './endpoints'
 import { hostBackup } from './recovery'
 import type { PlaybackSamplePayload, StoredSample } from './sync-diagnostics'
 
 export type { RoomSnapshot } from './protocol'
-export type RoomAction = 'youtubePlay' | 'track' | 'https' | 'play' | 'pause' | 'end'
+export type RoomAction = 'youtubePlay' | 'track' | 'https' | 'play' | 'pause' | 'end' | 'previous' | 'next'
 export type Role = 'host' | 'guest'
 export type StartPolicy = 'together' | 'ready'
 
@@ -35,8 +35,8 @@ interface RoomAccess {
 type ServerMessage =
   | YoutubeGroup
   | { type: "youtubePrepare"; version: number; outputMs: number; shiftMs: number }
-  | { type: 'queue'; queue: QueueItem[] }
-  | { type: 'welcome'; resumeKey: string; access: RoomAccess; queue?: QueueItem[]; room: RoomSnapshot; role: Role; participants: number; participantId: string; roster: RosterEntry[] }
+  | { type: 'queue'; queue: QueueItem[]; party: Party }
+  | { type: 'welcome'; party: Party; resumeKey: string; access: RoomAccess; queue?: QueueItem[]; room: RoomSnapshot; role: Role; participants: number; participantId: string; roster: RosterEntry[] }
   | { type: 'access'; locked: boolean }
   | { type: 'permissions'; permissions: RoomAccess['permissions'] }
   | { type: 'state'; room: RoomSnapshot }
@@ -68,6 +68,8 @@ function explainError(code: string) {
 
     case 'queue_changed': return 'რიგი შეიცვალა. კვლავ აირჩიე შემდეგი ტრეკი.'
     case 'bad_queue': return 'რიგში მაქსიმუმ 60 ტრეკს დაამატებ.'
+    case 'duplicate_song': return 'ეს სიმღერა უკვე რიგშია ან დამტკიცებას ელოდება.'
+    case 'suggestion_limit': return 'შეთავაზებების სია სავსეა. დაელოდე მასპინძლის პასუხს.'
     case 'invalid_audio_url': return 'ჩასვი აუდიოფაილის პირდაპირი საჯარო HTTPS ბმული.'
     case 'stream_cooldown': return 'ბმულის შეცვლამდე დაელოდე 3 წამს და ისევ სცადე.'
     case 'stream_busy': return 'ორივე სტრიმი დაკავებულია. ძველ ოთახში დაასრულე სტრიმი ან მოგვიანებით სცადე.'
@@ -110,6 +112,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
   const [error, setError] = useState<string | null>(null)
   const [recovery, setRecovery] = useState<'room' | 'audio' | null>(null)
   const [queue,setQueue] = useState<QueueItem[]>([])
+  const [party,setParty] = useState<Party>({suggestions:false, voting:false, pending:[]})
   const [commandPending, setCommandPending] = useState(false)
   const clock = useRef(new SessionClock())
   const socket = useRef<WebSocket | null>(null)
@@ -268,6 +271,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
             if (message.version === snapshot.current?.version) setGroup(message)
             break
           case 'queue':
+            setParty(message.party)
             tracks = message.queue
             setQueue(tracks)
             checkpoint()
@@ -282,6 +286,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
             setAccess(old => old && { ...old, permissions: message.permissions })
             break
           case 'welcome':
+            setParty(message.party)
             window.clearTimeout(joinDeadline)
             resumeKey = message.resumeKey
             setAccess(message.access)
@@ -481,6 +486,13 @@ export function useRoom(roomId: string, hostToken: string | null) {
     if (ws?.readyState === WebSocket.OPEN && canControl.current && access?.permissions.lock)
       ws.send(JSON.stringify({type: 'lock', locked}))
   }
+  function partyAction(action: PartyAction) {
+    const ws = socket.current
+    if (connected && ws?.readyState === WebSocket.OPEN) {
+      setError(null)
+      ws.send(JSON.stringify({ type:'party', ...action }))
+    }
+  }
   function rename(value: string) {
     const ws = socket.current
     if (ws?.readyState !== WebSocket.OPEN) return
@@ -493,7 +505,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
       ws.send(JSON.stringify({ type:'member', participantId, op }))
   }
   return {
-    group, startShift, reportYoutube, queue, editQueue, access, lockRoom, recovery, manage, rename,
+    group, startShift, reportYoutube, queue, editQueue, access, lockRoom, recovery, manage, rename, party, partyAction,
     room,
     role,
     connected,

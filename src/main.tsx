@@ -21,6 +21,8 @@ import {
   Headphones,
   QrCode,
   Music2,
+  SkipBack,
+  SkipForward,
 } from 'lucide-react'
 import { language, switchLanguage, useLanguage } from './locale'
 import './style.css'
@@ -34,6 +36,7 @@ import StreamPlayer from './StreamPlayer'
 import Diagnostics, { type Telemetry } from './Diagnostics'
 import FileUpload from './FileUpload'
 import Members from './Members'
+import PartyPanel from './PartyPanel'
 import { roomApiUrl, youtubeSearchUrl } from './endpoints'
 import { parseYoutubeId } from './links'
 import { useRoom, type RoomSnapshot } from './useRoom'
@@ -260,9 +263,9 @@ function TrackForm({
 }: {
   session: ReturnType<typeof useRoom>
   store: Playlists
-  openLists: () => void
+  openLists?: () => void
 
-  choose: (id: string, title?: string) => boolean
+  choose?: (id: string, title?: string) => boolean
 
   disabled: boolean
   current: string | null
@@ -271,6 +274,7 @@ function TrackForm({
   const [error, setError] = useState('')
   const [results, setResults] = useState<VideoResult[]>([])
   const [matchedVideo, setMatchedVideo] = useState<string | null>(null)
+  const suggest = session.role === 'guest'
   const [searching, setSearching] = useState(false)
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
@@ -400,7 +404,7 @@ function TrackForm({
       </div>
       {!videos.length && !error && (
         <p className="status-note">
-          {tr('აირჩიე ვიდეო ან დაამატე რიგში. შემდეგი ტრეკი ავტომატურად ჩაირთვება.')}
+          {suggest ? tr('შესთავაზე მასპინძელს მაქსიმუმ 3 სიმღერა. ის გადაწყვეტს, რა დაემატოს რიგს.') : tr('აირჩიე ვიდეო ან დაამატე რიგში. შემდეგი ტრეკი ავტომატურად ჩაირთვება.')}
         </p>
       )}
       {error && (
@@ -408,7 +412,7 @@ function TrackForm({
           {noticeText(error)}
         </p>
       )}
-      {videos.length > 0 && (
+      {!suggest && videos.length > 0 && (
         <div className="music-row save-target">
           {store.list && (
             <>
@@ -433,6 +437,7 @@ function TrackForm({
             const saved = store.list?.songs.some((t) => t.id === song.id)
             const queued = session.queue.filter((t) => t.id === song.id).length
             const selected = item.id === current
+            const pending = session.party.pending.some(t => t.id === song.id)
             return (
               <li key={item.id} className="video-result">
                 {item.thumbnail && <img src={item.thumbnail} alt="" width="104" height="68" />}
@@ -441,10 +446,15 @@ function TrackForm({
                   <small>{item.channel}</small>
                 </div>
                 <div className="music-row video-actions">
+                  {suggest ? <button type="button" className="add-queue"
+                    disabled={disabled || pending || !!queued || selected}
+                    onClick={() => session.partyAction({op:'suggest',song})}>
+                    {pending ? tr('ელოდება დამტკიცებას') : queued ? tr('რიგშია') : selected ? tr('არჩეულია') : tr('შეთავაზება')}
+                  </button> : <>
                   <button
                     type="button"
                     disabled={disabled || selected}
-                    onClick={() => choose(item.id, item.title)}
+                    onClick={() => choose?.(item.id, item.title)}
                   >
                     {selected ? tr('არჩეულია') : current ? tr('შეცვალე ტრეკი') : tr('არჩევა')}
                   </button>
@@ -459,6 +469,7 @@ function TrackForm({
                   <button type="button" disabled={saved} onClick={() => store.addSong(song)}>
                     {saved ? tr('✓ შენახულია') : tr('+ ფლეილისტში')}
                   </button>
+                  </>}
                 </div>
               </li>
             )
@@ -591,7 +602,7 @@ function Room({ id }: { id: string }) {
     // Do not consume another item if a previous iframe delivers a late ENDED.
     if (room.videoId && startedVersion.current !== room.version) return
     endSentFor.current = room.version
-    if (session.queue.length) void playMusic(session.queue[0])
+    if (session.queue.length) sendCommand('next', undefined, {version: room.version})
     else sendCommand('end', undefined, { version: room.version })
   }, [isHost, active, room, matched, d.state, sendCommand, session.queue])
   const drift =
@@ -747,7 +758,7 @@ function Room({ id }: { id: string }) {
                     }}
                     current={room?.videoId ?? null}
                     choose={(v, title) => {
-                      if (!sendCommand('track', v, { title })) return false
+                      if (!sendCommand(room.playing ? 'youtubePlay' : 'track', v, { title })) return false
                       selection.current = { version: room.version + 1, at: performance.now() }
                       return true
                     }}
@@ -756,6 +767,9 @@ function Room({ id }: { id: string }) {
                 </div>
               </div>
             )}
+            {!isHost && room && session.party.suggestions && <section className="panel track-panel">
+              <TrackForm store={playlists} session={session} current={room.videoId} disabled={!connected}/>
+            </section>}
             {isHost && room?.file?.stream && (
               <button
                 className="btn btn-secondary"
@@ -878,6 +892,10 @@ function Room({ id }: { id: string }) {
                   )}
                 </div>
                 <div className="transport-actions">
+                  {room.videoId && <button className="btn btn-secondary skip" aria-label={tr('წინა სიმღერა')}
+                    title={room.history?.at(-1)?.title || tr('წინა სიმღერა')}
+                    disabled={!active || uploading || !room.history?.length || session.queue.length >= (session.access?.queueLimit ?? 60)}
+                    onClick={() => sendCommand('previous')}><SkipBack size={20}/></button>}
                   <button
                     className="btn btn-primary"
                     disabled={
@@ -893,6 +911,10 @@ function Room({ id }: { id: string }) {
                     <span aria-hidden="true">{room.playing ? 'Ⅱ' : '▶'}</span>
                     {room.playing ? tr('ყველასთვის პაუზა') : tr('საერთო სტარტი')}
                   </button>
+                  {room.videoId && <button className="btn btn-secondary skip" aria-label={tr('შემდეგზე გადასვლა')}
+                    title={session.queue[0]?.title || tr('შემდეგზე გადასვლა')}
+                    disabled={!active || uploading || !session.queue.length}
+                    onClick={() => sendCommand('next')}><SkipForward size={20}/></button>}
                   {room.file && !room.playing && (
                     <button
                       className="btn btn-secondary"
@@ -913,6 +935,7 @@ function Room({ id }: { id: string }) {
             )}
           </div>
           <aside className="room-side">
+            {connected && <PartyPanel session={session}/>}
             <Queue session={session} play={playMusic} busy={!connected || commandPending || uploading} />
             {connected && <Members session={session} />}
             {room && <Share id={id} session={session} />}

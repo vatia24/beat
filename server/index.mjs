@@ -11,6 +11,7 @@ import { startStream, httpsPcm } from './stream.mjs';
 import { audioUrl } from './https-audio.mjs';
 import { beta, clientKey, limiter, permissions, displayName } from './access.mjs';
 import { newRoom, roomAddress, readSnapshot } from './recovery.mjs';
+import { forgetTrack, forgetVotes, partyAction, queueView, track, upcoming } from './party.mjs';
 
 const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
 const roomRoute = /^\/r\/[a-f0-9]{12}(?:[a-f0-9]{20})?\/?$/;
@@ -104,6 +105,10 @@ function broadcast(room, message, except) {
   for (const socket of room.members) {
     if (socket !== except) send(socket, message);
   }
+}
+
+function publishQueue(room) {
+  for (const client of room.members) send(client, {type:'queue', ...queueView(room, client)});
 }
 
 function hostMatches(token, candidate) {
@@ -373,6 +378,7 @@ export function createBeatroomServer({
     let role;
     const messageLimit = limiter(100, 25, 1);
     const renameLimit = limiter(4, 1500, 1);
+    const partyLimit = limiter(12, 500, 1);
     const rights = () => permissions(role, room?.sockets.get(socket)?.cohost);
     socket.participantId = randomBytes(4).toString('hex');
     socket.sampleTokens = 5;
@@ -427,6 +433,7 @@ export function createBeatroomServer({
         if (returning) totals.resumed++;
         requested.returning.delete(msg.resumeKey);
         if (previous) {
+          if (forgetVotes(requested, previous)) publishQueue(requested);
           requested.members.delete(previous);
           requested.sockets.delete(previous);
           requested.readyMembers.delete(previous);
@@ -440,7 +447,7 @@ export function createBeatroomServer({
         const device = ['iPhone','iPad','Android','Desktop'].includes(msg.device) ? msg.device : 'Web';
         room.sockets.set(socket, { participantId: socket.participantId, role, name: displayName(msg.name), device, cohost: false });
         send(socket, {
-          type: 'welcome', queue: room.queue,
+          type: 'welcome', ...queueView(room, socket),
           access: { ...beta, capacity, locked: room.locked, permissions: permissions(role) },
           resumeKey: socket.resumeKey,
           room: room.state,
@@ -515,27 +522,40 @@ export function createBeatroomServer({
         }
         return;
       }
+      if (room && msg.type === 'party') {
+        if (partyLimit(0, received)) return fail('slow_down','Slow down','party');
+        const code = partyAction(room, socket, msg);
+        if (code) return fail(code,'Party action unavailable','party');
+        return publishQueue(room);
+      }
       if (msg.type === 'queue') {
         if (!room || !rights().editQueue || (role !== 'host' && msg.op === 'add')) return fail('forbidden','Host only','queue');
         const list = room.queue;
         const index = list.findIndex(t=>t.key === msg.key);
         if (msg.op === 'add' && Array.isArray(msg.tracks)) {
-          if (msg.tracks.length + list.length > beta.queueLimit || !msg.tracks.every(t=>
-            typeof t?.id === 'string' && /^yt:[a-zA-Z0-9_-]{11}$/.test(t.id)
-            && typeof t.title === 'string' && typeof t.artist === 'string'))
-            return fail('bad_queue','Invalid queue','queue');
-          for (const t of msg.tracks) list.push({key:randomBytes(8).toString('hex'),id:t.id,
-            title:t.title.slice(0,160),artist:t.artist.slice(0,100)});
-        } else if (msg.op === 'clear') list.length = 0;
-        else if (msg.op === 'remove' && index >= 0) list.splice(index,1);
-        else if (msg.op === 'up' && index > 0) list.splice(index-1,0,...list.splice(index,1));
+          if (msg.tracks.length + list.length > beta.queueLimit) return fail('bad_queue','Invalid queue','queue');
+          const items = msg.tracks.map(track);
+          if (items.includes(null)) return fail('bad_queue','Invalid queue','queue');
+          list.push(...items);
+        } else if (msg.op === 'clear') {
+          list.length = 0;
+          room.party.forward.clear();
+          room.party.votes.clear();
+        } else if (msg.op === 'remove' && index >= 0) {
+          forgetTrack(room,msg.key);
+          list.splice(index,1);
+        } else if (msg.op === 'up' && index > 0 && !room.party.voting) {
+          room.party.forward.clear();
+          list.splice(index-1,0,...list.splice(index,1));
+        }
         else return;
-        return broadcast(room,{type:'queue',queue:list});
+        return publishQueue(room);
       }
       if (msg.type !== 'command') return fail('invalid_message', 'უცნობი შეტყობინებაა.');
-      const { requestId, action, version, videoId } = msg;
+      const { requestId, action, version } = msg;
       if (!room) return fail('not_joined', 'ჯერ ოთახში შედი.', requestId);
       const delegated = action === 'play' || action === 'pause' ||
+        (!room.state.file && (action === 'previous' || action === 'next')) ||
         (action === 'youtubePlay' && !room.state.file && typeof msg.queueKey === 'string' && !!msg.queueKey);
       if (!rights().control || (role !== 'host' && !delegated))
         return fail('forbidden', 'ოთახის დაკვრას მასპინძელი მართავს.', requestId);
@@ -545,8 +565,16 @@ export function createBeatroomServer({
       if (room.seen.has(requestId)) return send(socket, { type: 'state', room: room.state });
       const state = room.state;
       if (version !== state.version) return fail('stale_version', 'ოთახის მდგომარეობა განახლდა.', requestId, true);
-      const youtube = action === 'youtubePlay';
-      const head = room.queue[0];
+      const previous = action === 'previous';
+      const next = action === 'next';
+      const youtube = action === 'youtubePlay' || next || previous;
+      const head = upcoming(room)[0];
+      const prior = state.history?.at(-1);
+      if ((previous && (!state.videoId || !prior)) || (next && !head))
+        return fail('queue_changed','Queue changed',requestId,true);
+      if (previous && room.queue.length >= beta.queueLimit) return fail('bad_queue','Full queue',requestId);
+      const videoId = previous ? prior.id.slice(3) : next ? head.id.slice(3) : msg.videoId;
+      if ((previous || next) && msg.queueKey) return fail('bad_queue','Invalid queue',requestId);
       if (youtube && msg.queueKey && (typeof videoId !== 'string' || head?.key !== msg.queueKey || head.id !== 'yt:' + videoId))
         return fail('queue_changed','Queue changed',requestId,true);
       if (!youtube && msg.queueKey) return fail('bad_queue','Invalid queue',requestId);
@@ -576,14 +604,25 @@ export function createBeatroomServer({
           return fail('invalid_video', 'ვიდეოს იდენტიფიკატორი არასწორია.', requestId);
         }
         releaseAudio(room);
-        const title = msg.queueKey ? head.title : typeof msg.title === 'string' ? msg.title.slice(0,160) : '';
-        room.state = { id:state.id, version:state.version, videoId, videoTitle:title,
+        const title = previous ? prior.title : next || msg.queueKey ? head.title : typeof msg.title === 'string' ? msg.title.slice(0,160) : '';
+        const history = state.videoId ? [...(state.history ?? [])] : [];
+        const current = state.videoId && track({id:'yt:'+state.videoId, title:state.videoTitle || state.videoId, artist:''});
+        if (previous) {
+          history.pop();
+          room.queue.unshift(current);
+          room.party.forward.add(current.key);
+        } else if (current) {
+          history.push(current);
+          if (history.length > 20) history.shift();
+        }
+        room.state = { id:state.id, version:state.version, videoId, videoTitle:title, history,
           videoSequence:state.version+1, file:null, playing:youtube, anchorMediaSec:0,
           anchorServerMs:received + (youtube ? Math.max(startLeadMs, 3200) : 0) };
-        if (msg.queueKey) {
-          room.queue.shift();
-          broadcast(room,{type:'queue',queue:room.queue});
+        if (next || msg.queueKey) {
+          room.queue.splice(room.queue.indexOf(head),1);
+          forgetTrack(room,head.key);
         }
+        if (next || previous || msg.queueKey) publishQueue(room);
       } else if (action === 'end' && state.videoId && state.playing) {
         room.state = {...state,playing:false,anchorServerMs:received,anchorMediaSec:0};
       } else if (action === 'end' && state.file && (state.playing || state.file.stream)) {
@@ -626,6 +665,7 @@ export function createBeatroomServer({
       const meta = room.sockets.get(socket);
       room.sockets.delete(socket);
       room.members.delete(socket);
+      if (forgetVotes(room, socket)) publishQueue(room);
       if (!room.members.size) {
         room.emptySince = now();
         if (room.state.file?.stream) room.streamExpiry = setTimeout(() => {

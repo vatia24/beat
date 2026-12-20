@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { beta } from './access.mjs'
+import { newParty, track } from './party.mjs'
 
 // Bind the public address to a random 256-bit host credential. This lets a
 // replacement process check ownership without persisting the credential.
@@ -10,7 +11,7 @@ export function roomAddress(token) {
 export function newRoom(hostToken, at, saved) {
   const id = roomAddress(hostToken)
   const state = { id, version: 0, videoId: null, file: null, playing: false, anchorServerMs: at, anchorMediaSec: 0 }
-  const room = { state, queue: [], hostToken, locked: false, returning: new Map(), members: new Set(),
+  const room = { state, queue: [], party: newParty(), hostToken, locked: false, returning: new Map(), members: new Set(),
     readyMembers: new Set(), audio: null, seen: new Set(), emptySince: at, sockets: new Map() }
   if (!saved) return room
   if (typeof saved.locked !== 'boolean' || !Array.isArray(saved.queue) || saved.queue.length > beta.queueLimit ||
@@ -28,10 +29,14 @@ export function newRoom(hostToken, at, saved) {
     state.anchorMediaSec = saved.position
   }
   for (const song of saved.queue) {
-    if (typeof song?.id !== 'string' || !/^yt:[\w-]{11}$/.test(song.id) ||
-        typeof song.title !== 'string' || typeof song.artist !== 'string') return null
-    room.queue.push({ id: song.id, title: song.title.slice(0,160), artist: song.artist.slice(0,100),
-      key: randomBytes(8).toString('hex') })
+    const item = track(song)
+    if (!item) return null
+    room.queue.push(item)
+  }
+  if (saved.history && state.videoId) {
+    if (!Array.isArray(saved.history) || saved.history.length > 20) return null
+    state.history = saved.history.map(track)
+    if (state.history.includes(null)) return null
   }
   return room
 }

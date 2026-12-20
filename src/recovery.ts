@@ -10,6 +10,7 @@ interface Checkpoint {
   locked: boolean
   hadAudio: boolean
   queue: QueueItem[]
+  history?: QueueItem[]
 }
 
 export function hostBackup(id: string, token: string | null) {
@@ -25,7 +26,8 @@ export function hostBackup(id: string, token: string | null) {
       const position = room.playing && serverTime === null && saved?.version === room.version
         ? saved.position : room.anchorMediaSec + elapsed
       saved = { version: room.version, videoId: room.videoId, title: room.videoTitle ?? '',
-        position: Math.min(position, 86400), savedAt: Date.now(), locked, queue, hadAudio: !!room.file }
+        position: Math.min(position, 86400), savedAt: Date.now(), locked, history: room.history,
+        queue: queue.map(({key,id,title,artist}) => ({key,id,title,artist})), hadAudio: !!room.file }
       try { sessionStorage.setItem(key, JSON.stringify(saved)) } catch { /* page memory only */ }
     },
     available() {

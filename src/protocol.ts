@@ -3,7 +3,14 @@ export interface Song {
   title: string
   artist: string
 }
-export type QueueItem = Pick<Song,'id'|'title'|'artist'> & { key: string }
+export type QueueItem = Song & { key: string; votes?: number; voted?: boolean }
+export type Party = { suggestions: boolean; voting: boolean; pending: (QueueItem & { by: string })[] }
+export type PartyAction =
+  | { op: 'suggestions' | 'voting'; enabled: boolean }
+  | { op: 'suggest'; song: Song }
+  | { op: 'accept' | 'reject'; key: string }
+  | { op: 'vote'; key: string; enabled: boolean }
+  | { op: 'shuffle' }
 
 export interface AudioFileInfo {
   stream?: boolean
@@ -19,6 +26,7 @@ export interface RoomSnapshot {
   version: number
   videoId: string | null
   videoTitle?: string
+  history?: QueueItem[]
   videoSequence?: number
   file?: AudioFileInfo | null
   playing: boolean

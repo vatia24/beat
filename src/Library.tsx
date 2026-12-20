@@ -1,5 +1,6 @@
 import { tr, noticeText } from './locale'
 import { useState } from 'react'
+import { Heart, Shuffle } from 'lucide-react'
 import type { QueueItem, Song } from './protocol'
 import type { useRoom } from './useRoom'
 
@@ -25,7 +26,7 @@ export function Queue({
   play: (t: QueueItem) => void
   busy: boolean
 }) {
-  const { queue, editQueue } = session
+  const { queue, editQueue, party, partyAction } = session
   if (!queue.length) return null
   const host = session.access?.permissions.editQueue
   return (
@@ -34,12 +35,15 @@ export function Queue({
         <h2>
           {tr('რიგი')} <span>{queue.length}</span>
         </h2>
+        {session.role === 'host' && !party.voting && queue.length > 1 &&
+          <button disabled={busy} aria-label={tr('რიგის არევა')} onClick={() => partyAction({op:'shuffle'})}><Shuffle size={18}/></button>}
         {host && (
           <button disabled={busy} onClick={() => editQueue('clear')}>
             {tr('გასუფთავება')}
           </button>
         )}
       </div>
+      {party.voting && <p className="status-note">{tr('ხმა მიეცი სიმღერას. მეტი ხმა მას წინ გადმოიტანს.')}</p>}
       <div className="music-row queue-next">
         <small>{session.room?.playing ? tr('შემდეგი ტრეკი') : tr('პირველი ტრეკი')}</small>
         {host && (
@@ -64,9 +68,14 @@ export function Queue({
               <strong>{t.title}</strong>
               <small>{t.artist || (t.id.startsWith('yt:') ? 'YouTube' : '')}</small>
             </div>
+            {party.voting && <button className="vote" aria-label={tr('ხმის მიცემა') + ' · ' + t.title}
+              aria-pressed={!!t.voted} disabled={!session.connected}
+              onClick={() => partyAction({op:'vote', key:t.key, enabled:!t.voted})}>
+              <Heart size={16} fill={t.voted ? 'currentColor' : 'none'}/> {t.votes ?? 0}
+            </button>}
             {host && (
               <>
-                {i > 0 && (
+                {i > 0 && !party.voting && (
                   <button
                     disabled={busy}
                     aria-label={tr('აწევა ') + t.title}

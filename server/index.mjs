@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { accountApi, database, maintain } from './accounts.mjs';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -26,10 +27,12 @@ const contentTypes = {
   '.png': 'image/png',
   '.webp': 'image/webp',
   '.woff2': 'font/woff2',
+  '.webmanifest': 'application/manifest+json',
   '.json': 'application/json; charset=utf-8',
 };
 
 function setHeaders(response) {
+  response.setHeader('X-Frame-Options','DENY');
   response.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   response.setHeader('Permissions-Policy', 'microphone=(), camera=()');
   response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -76,7 +79,7 @@ function allowApi(request, response, origin, methods, headers) {
 }
 
 async function sendFile(request, response, pathname, dist) {
-  const page = pathname === '/' || roomRoute.test(pathname);
+  const page = ['/', '/privacy', '/terms'].includes(pathname) || roomRoute.test(pathname);
   const decoded = decodeURIComponent(pathname);
   if (/[\\:\0]/.test(decoded)) return respond(response, 404, { error: 'not_found' });
   const filename = page ? path.join(dist, 'index.html') : path.resolve(dist, '.' + decoded);
@@ -128,6 +131,7 @@ export function createBeatroomServer({
   directProvider = httpsPcm,
   capacity = beta.capacity,
   maxConnections = 512,
+  accounts = {}, betaCode = '',
 } = {}) {
   if (!Number.isInteger(capacity) || capacity < 2) throw new Error('Invalid room capacity');
   const createLimit = limiter(12, 5000);
@@ -139,6 +143,9 @@ export function createBeatroomServer({
   const audioStore = createAudioStore(audioBudgetBytes);
   const dist = path.resolve(distDirectory);
   const origin = publicOrigin ? new URL(publicOrigin).origin : null;
+  const account = accountApi({...accounts, origin, closed:!!betaCode});
+  const eventLimit = limiter(12, 5000);
+  const events = {clientError:0,playerError:0,paired:0,groupStarts:0};
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8192, perMessageDeflate: false });
 
   function metrics() {
@@ -148,7 +155,7 @@ export function createBeatroomServer({
       participants += room.members.size;
       if (room.state.file?.stream && !room.audio?.failed) streams++;
     }
-    return { ...totals, activeRooms, retainedRooms: rooms.size, participants, streams,
+    return { ...totals, ...events, activeRooms, retainedRooms: rooms.size, participants, streams,
       sockets: wss.clients.size, ...audioStore.usage(), rssBytes: process.memoryUsage().rss };
   }
 
@@ -237,6 +244,15 @@ export function createBeatroomServer({
     response.on('finish', () => { if (response.statusCode >= 500) totals.serverErrors++; });
     try {
       const { pathname, searchParams } = new URL(request.url ?? '/', 'http://localhost');
+      if (pathname === '/api/account') return await account(request,response,(status,value)=>respond(response,status,value));
+      if (pathname === '/api/event') {
+        if (!allowApi(request,response,origin,['POST'],'Content-Type')) return;
+        const kind = searchParams.get('kind');
+        if (!['clientError','playerError'].includes(kind)) return respond(response,400,{error:'unknown_event'});
+        if (eventLimit(clientKey(request),now())) return respond(response,429,{error:'busy'});
+        events[kind]++;
+        return respond(response,200,{ok:true});
+      }
       if (pathname === '/healthz' && (request.method === 'GET' || request.method === 'HEAD')) {
         return respond(response, 200, { ok: true });
       }
@@ -279,13 +295,15 @@ export function createBeatroomServer({
       }
       const restore = /^\/api\/rooms\/([a-f0-9]{32})\/restore$/.exec(pathname);
       if ((restore || pathname === '/api/rooms') && (request.method === 'POST' || request.method === 'OPTIONS')) {
-        if (!allowApi(request, response, origin, ['POST'], restore ? 'Content-Type, Authorization' : 'Content-Type')) return;
+        const allowedHeaders = 'Content-Type' + (restore ? ', Authorization' : '') + (betaCode ? ', X-Beatroom-Beta' : '');
+        if (!allowApi(request, response, origin, ['POST'], allowedHeaders)) return;
         const retryMs = createLimit(clientKey(request), now());
         if (retryMs) {
           totals.refused++;
           response.setHeader('Retry-After', Math.ceil(retryMs / 1000));
           return respond(response, 429, { error: 'room_rate_limited', retryMs });
         }
+        if (betaCode && !hostMatches(betaCode,request.headers['x-beatroom-beta'])) return respond(response,403,{error:'beta_code'});
         if (rooms.size >= 4096) prune();
         if (rooms.size >= 4096) return respond(response, 503, { error: 'server_busy' });
         const hostToken = restore ? /^Bearer ([\w-]{43})$/.exec(request.headers.authorization ?? '')?.[1]
@@ -443,6 +461,7 @@ export function createBeatroomServer({
         room = requested;
         clearTimeout(joinTimeout);
         room.members.add(socket);
+        if (!room.paired && room.members.size >= 2) { room.paired=true; events.paired++; }
         clearTimeout(room.streamExpiry);
         const device = ['iPhone','iPad','Android','Desktop'].includes(msg.device) ? msg.device : 'Web';
         room.sockets.set(socket, { participantId: socket.participantId, role, name: displayName(msg.name), device, cohost: false });
@@ -662,6 +681,7 @@ export function createBeatroomServer({
         return fail('invalid_command', 'უცნობი ბრძანებაა.', requestId);
       }
       room.state.version++;
+      if (!room.started && room.state.playing && room.members.size >= 2) { room.started=true; events.groupStarts++; }
       room.seen.add(requestId);
       if (room.seen.size > 256) room.seen.delete(room.seen.values().next().value);
       broadcast(room, { type: 'state', room: room.state });
@@ -718,12 +738,22 @@ export function createBeatroomServer({
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  const { server, close, metrics } = createBeatroomServer();
+  const db = process.env.DATABASE_URL ? await database(process.env.DATABASE_URL) : null;
+  if (db) {
+    const cleanup = () => maintain(db).catch(()=>console.error('Account maintenance failed. Check migration and connectivity.'));
+    void cleanup();
+    setInterval(cleanup,86400000).unref();
+  }
+  const { server, close, metrics } = createBeatroomServer({
+    betaCode: process.env.BETA_CODE,
+    accounts:{ db, clientId:process.env.GOOGLE_CLIENT_ID, operator:process.env.SERVICE_OPERATOR, contact:process.env.SUPPORT_EMAIL }
+  });
   setInterval(() => console.log(JSON.stringify({ event: 'service_health', ...metrics() })), 60_000).unref();
   const port = Number(process.env.PORT || 3000);
   server.listen(port, process.env.HOST || '0.0.0.0', () => {
     console.log(`Beatroom listening on port ${server.address().port}`);
   });
-  process.once('SIGTERM', () => { void close(); });
-  process.once('SIGINT', () => { void close(); });
+  const shutdown = () => close().finally(()=>db?.end());
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }

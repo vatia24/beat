@@ -131,7 +131,9 @@ export function usePlaylists() {
     if (save([...lists, {name: unique, songs}])) {
       select(lists.length)
       notify(tr('შეიქმნა · ') + unique)
+      return true
     }
+    return false
   }
   function create() {
     if (!name.trim() || lists.some((l) => l.name === name.trim()))

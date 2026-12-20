@@ -35,9 +35,11 @@ export function hostBackup(id: string, token: string | null) {
     },
     async restore() {
       if (!saved || !token) return null
+      let code = ''
+      try { code = sessionStorage.getItem('beatroom.beta.'+id) || '' } catch { /* no session storage */ }
       const response = await fetch(roomApiUrl() + '/' + id + '/restore', {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        headers: { ...(code ? {'X-Beatroom-Beta':code} : {}), 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
         body: JSON.stringify(saved),
       })
       if (response.status === 409) return 'existing'

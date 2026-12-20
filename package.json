@@ -5,9 +5,12 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build",
+    "preview:local": "npm run build && node server/preview.mjs",
+    "db:migrate": "node server/manage.mjs migrate",
     "start": "node server/index.mjs",
     "test": "node --test",
-    "smoke": "node checks/room.mjs"
+    "smoke": "node checks/room.mjs && node checks/profile.mjs",
+    "release:check": "node checks/release.mjs"
   },
   "engines": {
     "node": ">=20.11.0"
@@ -15,15 +18,18 @@
   "dependencies": {
     "@fontsource-variable/noto-sans-georgian": "^5.2.0",
     "@fontsource-variable/space-grotesk": "^5.3.1",
+    "google-auth-library": "^10.9.1",
     "lucide-react": "^1.94.0",
     "opus-decoder": "0.7.12",
     "opusscript": "0.1.1",
+    "pg": "^8.23.1",
     "qrcode": "^1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

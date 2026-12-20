@@ -1,5 +1,7 @@
 # Beatroom
 
+[ლოკალური ბეტა, პროფილები, პაკეტები და გაშვების შემოწმება](BETA.md)
+
 Share one listening room across phones and computers. Open the HTTPS link in a foreground browser, choose KA or EN, and share the room URL or QR code. The host controls playback. Guests enable sound locally. No microphone access is needed.
 
 ## Playback sources

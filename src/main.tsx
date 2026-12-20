@@ -26,6 +26,9 @@ import {
 } from 'lucide-react'
 import { language, switchLanguage, useLanguage } from './locale'
 import './style.css'
+import './launch.css'
+import {AccountMenu,ProfileProvider,Legal,t,useAccount} from './Account'
+import {setup,reportFault} from './launch'
 import Library, { Queue, PlaylistSelect, usePlaylists, type Playlists } from './Library'
 import { roomAudio, closeRoomAudio, enableOutputEstimate } from './roomAudio'
 import type { Song, QueueItem } from './protocol'
@@ -58,7 +61,7 @@ function rememberHost(id: string, token: string) {
   }
 }
 
-function Header({ room }: { room?: string }) {
+function Header({ room,store,rename }: { room?: string;store:Playlists;rename?:(name:string)=>void }) {
   return (
     <header className="site-header">
       <div className="header-inner">
@@ -82,6 +85,7 @@ function Header({ room }: { room?: string }) {
             </button>
           ))}
         </div>
+        <AccountMenu store={store} rename={rename}/>
       </div>
     </header>
   )
@@ -89,12 +93,22 @@ function Header({ room }: { room?: string }) {
 function Home({ enter }: { enter: (id: string) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const {data}=useAccount()
+  const store=usePlaylists()
+  const [code,invite]=useState('')
+  const [closed,ask]=useState(false)
+  const [link,update]=useState('')
   async function createRoom() {
     if (busy) return
     setBusy(true)
     setError('')
     try {
-      const response = await fetch(roomApiUrl(), { method: 'POST' })
+      const response = await fetch(roomApiUrl(), { method: 'POST',headers:code?{'X-Beatroom-Beta':code}:{} })
+      if(response.status===403 && (await response.json()).error==='beta_code'){
+        ask(true)
+        setBusy(false)
+        return setError(t('შეამოწმე ბეტის კოდი.','Check your beta code.'))
+      }
       if (response.status === 429 || response.status === 503) {
         setError(tr(response.status === 429 ? 'ზედიზედ ბევრი ოთახი შეიქმნა. რამდენიმე წამში ისევ სცადე.' : 'სერვერი დატვირთულია. მოგვიანებით სცადე.'))
         setBusy(false)
@@ -104,6 +118,7 @@ function Home({ enter }: { enter: (id: string) => void }) {
       const { roomId, hostToken } = await response.json()
       if (typeof hostToken !== 'string' || !/^[a-f0-9]{32}$/.test(roomId)) throw new Error()
       rememberHost(roomId, hostToken)
+      try{if(code)sessionStorage.setItem('beatroom.beta.'+roomId,code)}catch{/* no storage */}
       enter(roomId)
     } catch {
       setError(tr('ოთახი ვერ შეიქმნა. შეამოწმე კავშირი და ხელახლა სცადე.'))
@@ -112,7 +127,7 @@ function Home({ enter }: { enter: (id: string) => void }) {
   }
   return (
     <>
-      <Header />
+      <Header store={store}/>
       <main className="home">
         <section className="hero">
           <div className="intro">
@@ -126,18 +141,37 @@ function Home({ enter }: { enter: (id: string) => void }) {
               <em>{tr('ერთი რიტმი.')}</em>
             </h1>
             <p>{tr('გააერთიანე მეგობრების ტელეფონები და მოუსმინეთ მუსიკას ერთად. საკმარისია ბრაუზერი.')}</p>
+            {(closed||data?.closed)&&<input className="beta-input" type="password" aria-label={t('ბეტის კოდი','Beta code')} placeholder={t('ბეტის კოდი','Beta code')} value={code} onChange={e=>invite(e.target.value.replace(/[^!-~]/g,""))}/>}
             <button className="btn btn-primary create-button" onClick={createRoom} disabled={busy}>
               <Plus />
               {busy ? tr('იქმნება…') : tr('ოთახის შექმნა')}
               <ArrowUpRight />
             </button>
+            <details className="join-link">
+              <summary>{t('უკვე გაქვს ოთახის ბმული?','Have an invite link?')}</summary>
+              <form className="input-line" onSubmit={e=>{
+                e.preventDefault()
+                try{
+                  const url=new URL(link.trim(),location.origin)
+                  const match=url.pathname.match(/^\/r\/([a-f0-9]{32})\/?$/)
+                  if(match&&url.origin===location.origin)return enter(match[1])
+                }catch{/* invalid invite */}
+                setError(t('ჩასვი ამ საიტის ოთახის სრული ბმული.','Paste a full room link from this site.'))
+              }}>
+                <input required aria-label={t('ოთახის ბმული','Room URL')} placeholder="https://…/r/…" value={link} onChange={e=>update(e.target.value)}/>
+                <button className="btn" type="submit">{t('შესვლა','Join')}</button>
+              </form>
+            </details>
             {error && (
               <p className="error" role="alert">
                 {noticeText(error)}
               </p>
             )}
           </div>
-          <img className="art" src="/stereo.svg" alt="" width="640" height="490" />
+          <div className="sound-stage">
+            <img className="art" src="/stereo.svg" alt="" width="640" height="490" />
+            <div className="spectrum" aria-hidden="true">{Array.from({length:53},(_,i)=><i key={i} style={{height:(10+Math.abs(Math.cos(i*2.4)*Math.sin(i*.23))*30)+'px'}}/>)}</div>
+          </div>
         </section>
         <section className="steps">
           <article>
@@ -162,6 +196,9 @@ function Home({ enter }: { enter: (id: string) => void }) {
             </div>
           </article>
         </section>
+        <footer><a href="/terms">{t('გამოყენების პირობები','Terms of use')}</a> · <a href="/privacy">{t('კონფიდენციალურობა','Privacy')}</a>
+          <details><summary>{t('მთავარ ეკრანზე დამატება','Add to home screen')}</summary>
+          <p>{t('Safari-ში აირჩიე გაზიარება → Add to Home Screen. Chrome-ში გახსენი მენიუ → Install app ან Add to Home screen. მოსასმენად საჭიროა ინტერნეტი.','In Safari use Share → Add to Home Screen. In Chrome use the menu → Install app or Add to Home screen. Playback requires internet.')}</p></details></footer>
       </main>
     </>
   )
@@ -594,6 +631,7 @@ function Room({ id }: { id: string }) {
   }
   const matched = sample.v === room?.version
   const d = matched ? sample.data : { position: null, state: 'WAITING' }
+  useEffect(()=>{if(d.state==='ERROR')reportFault('playerError')},[d.state])
   const startedVersion = useRef(-1)
   useEffect(() => {
     if (!room || !matched || !room.playing) return
@@ -617,7 +655,7 @@ function Room({ id }: { id: string }) {
   const driftText = drift === null ? '—' : (drift > 0 ? '+' : '') + drift + ' ms'
   return (
     <>
-      <Header room={id} />
+      <Header room={id} store={playlists} rename={connected?session.rename:undefined}/>
       <main className="room-main">
         <div className="room-head">
           <div>
@@ -642,6 +680,17 @@ function Room({ id }: { id: string }) {
             )}
           </div>
         </div>
+        {connected&&room&&<nav className="room-links">
+          {[[t('პლეერი','Player'),'.player-panel:not([hidden])',!!(room.videoId||room.file)],
+            [t('მუსიკა','Music'),'.track-panel',isHost||session.party.suggestions],
+            [tr('რიგი')+' · '+session.queue.length,'.room-queue',session.queue.length>0],
+            [tr('მონაწილეები'),'.members',true],
+            [tr('დიაგნოსტიკა'),'.diagnostics',true]].map(([label,target,visible])=>visible&&<button key={String(target)} onClick={()=>{
+              const el=document.querySelector(String(target))
+              if(el instanceof HTMLDetailsElement)el.open=true
+              el?.scrollIntoView({block:'start'})
+            }}>{label}</button>)}
+        </nav>}
         {session.recovery && connected && <p className="panel recovery" role="status">
           {session.recovery === 'audio'
             ? tr('ოთახი აღდგა. ხელახლა ატვირთე ფაილი ან ჩასვი აუდიობმული.')
@@ -1005,6 +1054,10 @@ function Room({ id }: { id: string }) {
     </>
   )
 }
+function PolicyPage() {
+  const store=usePlaylists()
+  return <><Header store={store}/><main className="policy-page"><Legal/><a href="/">{tr('მთავარზე დაბრუნება')}</a></main></>
+}
 function App() {
   useLanguage()
   const [path, setPath] = useState(location.pathname)
@@ -1013,6 +1066,7 @@ function App() {
     window.addEventListener('popstate', f)
     return () => window.removeEventListener('popstate', f)
   }, [])
+  if(path==='/privacy'||path==='/terms')return <PolicyPage/>
   const id = path.match(/^\/r\/([a-f0-9]{12}(?:[a-f0-9]{20})?)\/?$/)?.[1]
   return id ? (
     <Room key={id} id={id} />
@@ -1028,4 +1082,5 @@ function App() {
   )
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+setup()
+createRoot(document.getElementById('root')!).render(<ProfileProvider><App /></ProfileProvider>)

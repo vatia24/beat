@@ -454,7 +454,7 @@ test('party permissions, moderation, votes and versioned A/B/A/B transport', asy
   };
   const A='Qr0-7Ds79zo', B='1w7OgIMMRc4', C='bqcPx0KRsRM';
   const song=id=>({id:'yt:'+id,title:id,artist:'artist'});
-  for(const op of ['suggestions','voting','suggest','shuffle','accept','reject']) {
+  for(const op of ['repeat','suggestions','voting','suggest','shuffle','accept','reject']) {
     guest.send({type:'party',op,song:song(B),enabled:true});
     assert.equal((await guest.next('error')).code,'forbidden');
   }
@@ -500,3 +500,47 @@ test('party permissions, moderation, votes and versioned A/B/A/B transport', asy
     assert.deepEqual((await host.next('state')).room,h.room);
   }
 });
+
+test('room repeat restarts one, rotates all, reverses and stops without duplicate entries', async t => {
+  const {createRoom,connect} = await fixture(t)
+  const {roomId,hostToken} = await createRoom()
+  const host = await connect(), guest = await connect()
+  host.send({type:'join',roomId,hostToken})
+  assert.equal((await host.next('welcome')).party.repeat,'off')
+  guest.send({type:'join',roomId})
+  await guest.next('welcome')
+  await host.next('presence')
+  const A='Qr0-7Ds79zo', B='1w7OgIMMRc4'
+  let version = 0
+  async function both(type) {
+    const result = await host.next(type)
+    assert.deepEqual(result,await guest.next(type))
+    return result
+  }
+  async function mode(mode) {
+    host.send({type:'party',op:'repeat',mode})
+    assert.equal((await both('queue')).party.repeat,mode)
+  }
+  async function step(action,id,queue) {
+    host.send({type:'command',action,version,requestId:'cmd'+version,videoId:A})
+    if (queue) assert.deepEqual((await both('queue')).queue.map(s=>s.id.slice(3)),queue)
+    const {room} = await both('state')
+    assert.equal(room.videoId,id)
+    assert.equal(room.version,++version)
+    return room
+  }
+  await step('youtubePlay',A)
+  await mode('all')
+  assert.equal((await step('end',A)).videoSequence,2)
+  host.send({type:'queue',op:'add',tracks:[{id:'yt:'+B,title:B,artist:''}]})
+  await both('queue')
+  await mode('one')
+  assert.equal((await step('end',A)).history.length,0)
+  await mode('all')
+  await step('end',B,[A])
+  await step('previous',A,[B])
+  await step('next',B,[A])
+  await mode('off')
+  await step('end',A,[])
+  assert.equal((await step('end',A)).playing,false)
+})

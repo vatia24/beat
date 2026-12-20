@@ -4,8 +4,10 @@ export interface Song {
   artist: string
 }
 export type QueueItem = Song & { key: string; votes?: number; voted?: boolean }
-export type Party = { suggestions: boolean; voting: boolean; pending: (QueueItem & { by: string })[] }
+export type RepeatMode = 'off' | 'one' | 'all'
+export type Party = { repeat: RepeatMode; suggestions: boolean; voting: boolean; pending: (QueueItem & { by: string })[] }
 export type PartyAction =
+  | { op: 'repeat'; mode: RepeatMode }
   | { op: 'suggestions' | 'voting'; enabled: boolean }
   | { op: 'suggest'; song: Song }
   | { op: 'accept' | 'reject'; key: string }

@@ -988,3 +988,37 @@ ol {
   .room-queue li:has(.vote) img { display: none; }
   .room-queue li:has(.vote) { grid-template-columns: auto minmax(0,1fr) auto auto; }
 }
+
+.repeat-options, .list-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: .8rem;
+}
+.repeat-options {
+  order: 2;
+  flex-basis: 100%;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.repeat-options span { margin-right: auto; }
+.repeat-options button, .list-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: inherit;
+}
+.repeat-options button[aria-pressed=true] { background: var(--accent); color: var(--bg); }
+@media (max-width: 480px) {
+  .repeat-options span { width: 100%; }
+  .repeat-options button { flex: 1; padding-inline: 4px; }
+}

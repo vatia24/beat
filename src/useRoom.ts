@@ -112,7 +112,7 @@ export function useRoom(roomId: string, hostToken: string | null) {
   const [error, setError] = useState<string | null>(null)
   const [recovery, setRecovery] = useState<'room' | 'audio' | null>(null)
   const [queue,setQueue] = useState<QueueItem[]>([])
-  const [party,setParty] = useState<Party>({suggestions:false, voting:false, pending:[]})
+  const [party,setParty] = useState<Party>({repeat:'off', suggestions:false, voting:false, pending:[]})
   const [commandPending, setCommandPending] = useState(false)
   const clock = useRef(new SessionClock())
   const socket = useRef<WebSocket | null>(null)

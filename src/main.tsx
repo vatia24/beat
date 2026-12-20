@@ -602,9 +602,8 @@ function Room({ id }: { id: string }) {
     // Do not consume another item if a previous iframe delivers a late ENDED.
     if (room.videoId && startedVersion.current !== room.version) return
     endSentFor.current = room.version
-    if (session.queue.length) sendCommand('next', undefined, {version: room.version})
-    else sendCommand('end', undefined, { version: room.version })
-  }, [isHost, active, room, matched, d.state, sendCommand, session.queue])
+    if (!sendCommand('end', undefined, { version: room.version })) endSentFor.current = -1
+  }, [isHost, active, room, matched, d.state, sendCommand])
   const drift =
     connected &&
     matched &&
@@ -891,10 +890,21 @@ function Room({ id }: { id: string }) {
                     </p>
                   )}
                 </div>
+                {room.videoId && isHost && (
+                  <div className="repeat-options" role="group" aria-label={tr('გამეორება')}>
+                    <span>{tr('გამეორება')}</span>
+                    {(['off','one','all'] as const).map(mode => (
+                      <button key={mode} disabled={!active} aria-pressed={session.party.repeat === mode}
+                        onClick={() => session.partyAction({op:'repeat', mode})}>
+                        {mode === 'off' ? tr('გამორთულია') : mode === 'one' ? tr('ტრეკი') : tr('რიგი')}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div className="transport-actions">
                   {room.videoId && <button className="btn btn-secondary skip" aria-label={tr('წინა სიმღერა')}
                     title={room.history?.at(-1)?.title || tr('წინა სიმღერა')}
-                    disabled={!active || uploading || !room.history?.length || session.queue.length >= (session.access?.queueLimit ?? 60)}
+                    disabled={!active || uploading || !room.history?.length || (session.queue.length >= (session.access?.queueLimit ?? 60) && !session.queue.some(t => t.key === room.history?.at(-1)?.key))}
                     onClick={() => sendCommand('previous')}><SkipBack size={20}/></button>}
                   <button
                     className="btn btn-primary"

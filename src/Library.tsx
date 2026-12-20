@@ -1,6 +1,6 @@
 import { tr, noticeText } from './locale'
-import { useState } from 'react'
-import { Heart, Shuffle } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { Download, Heart, Shuffle, Upload } from 'lucide-react'
 import type { QueueItem, Song } from './protocol'
 import type { useRoom } from './useRoom'
 
@@ -125,6 +125,14 @@ export function usePlaylists() {
     if (list ? change([...list.songs, song]) : save([{ ...target, songs: [song] }]))
       notify(tr('შენახულია · ') + target.name)
   }
+  function addList(title: string, songs: Song[]) {
+    let unique = title
+    for (let i = 2; lists.some(l => l.name === unique); i++) unique = title.slice(0, 50) + ' (' + i + ')'
+    if (save([...lists, {name: unique, songs}])) {
+      select(lists.length)
+      notify(tr('შეიქმნა · ') + unique)
+    }
+  }
   function create() {
     if (!name.trim() || lists.some((l) => l.name === name.trim()))
       return notify(tr('აირჩიე განსხვავებული სახელი.'))
@@ -134,7 +142,7 @@ export function usePlaylists() {
       setName('')
     }
   }
-  return { lists, list, idx, select, name, setName, notice, notify, save, change, addSong, create }
+  return { lists, list, idx, select, name, setName, notice, notify, save, change, addSong, create, addList }
 }
 export type Playlists = ReturnType<typeof usePlaylists>
 
@@ -170,8 +178,43 @@ export default function Library({
   store: Playlists
 }) {
   const { list, lists, idx, select, name, setName, notice, save, change, create } = store
+  const picker = useRef<HTMLInputElement>(null)
   const songs = list?.songs ?? []
   const playable = songs.filter((s) => s.id.startsWith('yt:'))
+  const remaining = (session.access?.queueLimit ?? 60) - session.queue.length
+  const current = session.room?.videoId
+  const snapshot: Song[] = [
+    ...(current ? [{id:'yt:'+current, title:session.room?.videoTitle || current, artist:''}] : []),
+    ...session.queue.map(({id,title,artist}) => ({id,title,artist})),
+  ]
+  function download() {
+    if (!list) return
+    const data = { format:'beatroom-v1', name:list.name, songs:playable.map(({id,title,artist}) => ({id,title,artist})) }
+    const blob = new Blob([JSON.stringify(data)], { type:'application/json' })
+    if (blob.size > 2_000_000) return store.notify(tr('ფლეილისტი 2 MB-ზე დიდია. დაყავი რამდენიმე სიად.'))
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'Beatroom-' + list.name + '.json'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+  }
+  async function load(file: File) {
+    try {
+      if (file.size > 2_000_000) throw Error()
+      const data = JSON.parse(await file.text())
+      if (data?.format !== 'beatroom-v1' || typeof data.name !== 'string' || !data.name.trim() ||
+          !Array.isArray(data.songs) || !data.songs.length) throw Error()
+      const imported = data.songs.map((song: Song) => {
+        if (typeof song?.id !== 'string' || !/^yt:[\w-]{11}$/.test(song.id) ||
+            typeof song.title !== 'string' || typeof song.artist !== 'string') throw Error()
+        return {id:song.id, title:song.title.slice(0,160), artist:song.artist.slice(0,100)}
+      })
+      store.addList(data.name.trim().slice(0,60), imported)
+    } catch {
+      store.notify(tr('აირჩიე Beatroom-ის ფლეილისტი (.json, მაქს. 2 MB).'))
+    }
+  }
   return (
     <div className="library">
       <form
@@ -195,16 +238,28 @@ export default function Library({
         </button>
       </form>
       <small>{tr('ფლეილისტები ამ ბრაუზერში ინახება. სიმღერები YouTube-ის ძიებიდან დაამატე.')}</small>
+      <div className="list-tools">
+        <input hidden type="file" ref={picker} accept=".json,application/json" onChange={e => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          if (file) void load(file)
+        }}/>
+        <button onClick={() => picker.current?.click()}><Upload size={15}/>{tr('იმპორტი')}</button>
+        <button disabled={!playable.length} onClick={download}><Download size={15}/>{tr('ექსპორტი')}</button>
+        {!!snapshot.length && <button disabled={busy} onClick={() => store.addList(name.trim() || tr('ოთახის მუსიკა'), snapshot)}>
+          {tr('რიგის შენახვა')} ({snapshot.length})
+        </button>}
+      </div>
       {notice && <small role="status">{noticeText(notice)}</small>}
       {list && (
         <div className="music-row">
           <PlaylistSelect store={store} />
           <button
-            disabled={busy || !playable.length}
-            onClick={() => session.editQueue('add', undefined, playable)}
+            disabled={busy || !playable.length || remaining <= 0}
+            onClick={() => session.editQueue('add', undefined, playable.slice(0, remaining))}
           >
             {tr('რიგში დამატება (')}
-            {playable.length})
+            {Math.min(playable.length,remaining)})
           </button>
           <button
             onClick={() => {
@@ -216,9 +271,10 @@ export default function Library({
           </button>
         </div>
       )}
+      {playable.length > remaining && <small>{tr('რიგში დარჩენილი ადგილები')} · {remaining}</small>}
       <ul className="songs">
         {songs.map((s, i) => (
-          <li key={s.id}>
+          <li key={s.id + i}>
             <div className="credit">
               <strong>{s.title}</strong>
               <small>{s.artist}</small>

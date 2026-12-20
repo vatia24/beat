@@ -2,7 +2,7 @@ import { randomBytes, randomInt } from 'node:crypto'
 import { beta } from './access.mjs'
 
 export function newParty() {
-  return { suggestions: false, voting: false, pending: [], votes: new Map(), forward: new Set() }
+  return { repeat: 'off', suggestions: false, voting: false, pending: [], votes: new Map(), forward: new Set() }
 }
 
 export function track(song) {
@@ -27,7 +27,7 @@ export function queueView(room, socket) {
       const voters = votes.get(item.key)
       return voters?.size ? { ...item, votes: voters.size, voted: voters.has(socket.participantId) } : item
     }),
-    party: { suggestions, voting, pending: pending.filter(p => host || p.by === socket.participantId) },
+    party: { repeat: room.party.repeat, suggestions, voting, pending: pending.filter(p => host || p.by === socket.participantId) },
   }
 }
 
@@ -69,6 +69,11 @@ export function partyAction(room, socket, msg) {
     if (typeof msg.enabled !== 'boolean') return 'invalid_message'
     party[msg.op] = msg.enabled
     if (!party.voting) party.votes.clear()
+    return
+  }
+  if (msg.op === 'repeat') {
+    if (!['off','one','all'].includes(msg.mode)) return 'invalid_message'
+    party.repeat = msg.mode
     return
   }
   if (msg.op === 'shuffle') {

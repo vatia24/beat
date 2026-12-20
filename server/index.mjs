@@ -566,19 +566,27 @@ export function createBeatroomServer({
       const state = room.state;
       if (version !== state.version) return fail('stale_version', 'ოთახის მდგომარეობა განახლდა.', requestId, true);
       const previous = action === 'previous';
-      const next = action === 'next';
+      // Resolve natural ends atomically against the current queue, including late votes.
+      const ended = action === 'end' && state.playing && (state.videoId || state.file);
+      const repeat = state.videoId ? room.party.repeat : 'off';
+      const replay = ended && (repeat === 'one' || (repeat === 'all' && !room.queue.length));
+      const next = action === 'next' || (ended && !replay && room.queue.length > 0);
       const youtube = action === 'youtubePlay' || next || previous;
       const head = upcoming(room)[0];
       const prior = state.history?.at(-1);
       if ((previous && (!state.videoId || !prior)) || (next && !head))
         return fail('queue_changed','Queue changed',requestId,true);
-      if (previous && room.queue.length >= beta.queueLimit) return fail('bad_queue','Full queue',requestId);
+      const rotated = previous && room.queue.find(item => item.key === prior.key);
+      if (previous && !rotated && room.queue.length >= beta.queueLimit) return fail('bad_queue','Full queue',requestId);
       const videoId = previous ? prior.id.slice(3) : next ? head.id.slice(3) : msg.videoId;
       if ((previous || next) && msg.queueKey) return fail('bad_queue','Invalid queue',requestId);
       if (youtube && msg.queueKey && (typeof videoId !== 'string' || head?.key !== msg.queueKey || head.id !== 'yt:' + videoId))
         return fail('queue_changed','Queue changed',requestId,true);
       if (!youtube && msg.queueKey) return fail('bad_queue','Invalid queue',requestId);
-      if (action === 'https') {
+      if (replay) {
+        room.state = { ...state, videoSequence:state.version+1, anchorMediaSec:0,
+          anchorServerMs:received + Math.max(startLeadMs, 3200) };
+      } else if (action === 'https') {
         const url = audioUrl(msg.audioUrl);
         if (!url) return fail('invalid_audio_url', 'Invalid HTTPS URL', requestId);
         if (received - (room.lastStream ?? -Infinity) < 3000)
@@ -609,6 +617,10 @@ export function createBeatroomServer({
         const current = state.videoId && track({id:'yt:'+state.videoId, title:state.videoTitle || state.videoId, artist:''});
         if (previous) {
           history.pop();
+          if (rotated) {
+            room.queue.splice(room.queue.indexOf(rotated),1);
+            forgetTrack(room,rotated.key);
+          }
           room.queue.unshift(current);
           room.party.forward.add(current.key);
         } else if (current) {
@@ -621,6 +633,7 @@ export function createBeatroomServer({
         if (next || msg.queueKey) {
           room.queue.splice(room.queue.indexOf(head),1);
           forgetTrack(room,head.key);
+          if (repeat === 'all' && current) room.queue.push(current);
         }
         if (next || previous || msg.queueKey) publishQueue(room);
       } else if (action === 'end' && state.videoId && state.playing) {
